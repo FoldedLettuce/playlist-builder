@@ -11,6 +11,7 @@
 
 - Pick and swap trailers on a playlist, held-over films default to the earlier run's trailers, cross promo, Thursday end default, manual playlist calculator, 30 minute preshow target
 - Script: every ad download goes through the certifi first opener and says exactly what failed, weekly ad folders are archived on day 7, finished weeks no longer show as "not ingested yet"
+- Script saves KDMs from email into a Keys folder (never uploads), full run details go to the LOG Discord channel, and the weekly ad cleanup also catches folders that do not end in `_chicago`
 
 ## Up next (small, soon)
 - Switch the app to `DATA_SOURCE=sheet` on vm1 and check a real week's plan against a hand built one
