@@ -1284,7 +1284,9 @@ def _open_url(req, timeout=60):
     last = None
     for ctx in ctxs:
         try:
-            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+            op = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
+                                             urllib.request.HTTPCookieProcessor())      # Dropbox hands out a cookie on its redirect
+            return op.open(req, timeout=timeout)
         except urllib.error.HTTPError:
             raise
         except urllib.error.URLError as e:
@@ -1310,6 +1312,8 @@ def download_ad(url):
     import tempfile
     import zipfile
     os.makedirs(ADS_TARGET_ROOT, exist_ok=True)
+    if "dropbox.com" in url.lower():
+        url = dropbox_direct(url)                     # a pasted dl=0 link is the web page, dl=1 is the ZIP
     req = urllib.request.Request(url, headers=AD_HEADERS)
     try:
         r = _open_url(req, 300)
@@ -1332,7 +1336,12 @@ def download_ad(url):
                 head = fh.read(4)
             if head[:2] != b"PK":
                 kind = (r.headers.get("Content-Type", "") or "?").split(";")[0]
-                raise RuntimeError("got %s instead of a ZIP (%d bytes). The link may need a login or have expired" % (kind, os.path.getsize(zpath)))
+                title = ""
+                if "html" in kind:
+                    with open(zpath, "rb") as fh:
+                        m_ = re.search(r"<title[^>]*>(.*?)</title>", fh.read(60000).decode("utf-8", "ignore"), re.I | re.S)
+                    title = (' (page title: "%s")' % re.sub(r"\s+", " ", m_.group(1)).strip()[:80]) if m_ else ""
+                raise RuntimeError("got %s instead of a ZIP (%d bytes)%s. The link may need a login or have expired" % (kind, os.path.getsize(zpath), title))
             ext = os.path.join(tmp, "x")
             try:
                 with zipfile.ZipFile(zpath) as z:

@@ -298,6 +298,12 @@ class KdmsAndLogs(unittest.TestCase):
         ta.apply_message(S, m, "kdm", rep)
         self.assertEqual(len(os.listdir(ta.KDM_DIR)), 2, rep)
 
+    def test_pasted_dropbox_link_is_forced_to_download(self):
+        u = ta.dropbox_direct("https://www.dropbox.com/scl/fo/abc/xyz?rlkey=k&st=s&dl=0")
+        self.assertIn("dl=1", u)
+        self.assertNotIn("dl=0", u)
+        self.assertIn("rlkey=k", u)
+
     def test_version_is_announced_once_per_change(self):
         sent = []
         keep = ta.discord_log
