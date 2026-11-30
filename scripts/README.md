@@ -33,6 +33,7 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 
 - `--check` tests every connection
 - `--dry-run` shows the plan and sends nothing
+- `--get-ad "<link>"` downloads one ad ZIP right now (a Dropbox special or a Cielo link) and prints exactly what happened. Good for testing a link that failed
 - `--dump-installed` reads both projectors fresh into `installed_dump.csv` (names, run lengths, FFEC)
 
 ## The Playlist Data tab (what the playlist builder app reads)

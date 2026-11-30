@@ -85,7 +85,7 @@ PLAYLIST_APP_TOKEN = ""            # <- same text as API_TOKEN in the app's .env
 # --- The Playlist Data tab (the one tab the playlist builder app reads, rebuilt every run) ---
 PLAYLIST_DATA_ENABLED = True
 PLAYLIST_DATA_TAB = "Playlist Data"    # must match TAB_NAME in the app (its default is the same)
-SV_PAIR_ALERT_DAYS = 4             # alert when next week's SV ads are not on the servers and the new week starts within this many days
+SV_PAIR_ALERT_DAYS = 3             # alert when next week's SV ads are not on the servers and the new week starts within this many days
 
 # --- Discord (paste webhook URLs - blank = off) ---
 DISCORD_WEBHOOK = ""               # MAIN channel. Only things that need you: downloads, deletes, review, special ads, MAJOR errors
@@ -113,7 +113,7 @@ BULLETIN_DIR = ""                  # blank = DATA_DIR/bulletins . Drop a TrailMi
 ADS_ENABLED = True
 ADS_TARGET_ROOT = r"C:\Users\theater\Documents\Content"
 ADS_LOOKBACK_DAYS = 10             # only emails newer than this get downloaded (stops a first run from grabbing old ads)
-ADS_WEEKLY_DELETE_DAYS = 7         # weekly Chicago ad folders (sv_YYYYMMDD_..._chicago) older than this get archived
+ADS_WEEKLY_DELETE_DAYS = 7         # weekly Chicago ad folders (sv_YYYYMMDD_..._chicago) are archived this many days after the date in the name (the week is over)
 ADS_ARCHIVE_ROOT = r"C:\Users\theater\Documents\Content_Archive"   # expired ads are MOVED here (keep it outside the Content folder)
 ADS_ARCHIVE_DAYS = 90              # an archived ad folder is deleted (recycle bin) this many days after it was archived
 ADS_HBR_FALLBACK_DAYS = 30         # an HBR ad whose email had no end date is archived this many days after it arrived
@@ -1157,12 +1157,12 @@ def _ad_filename(resp, url):
     return fn or "cielo_ad.zip"
 
 
-def _open_cielo(req):
-    """Open a Cielo URL. Python's own certificate store on this PC rejects Cielo's chain, so try the certifi bundle
-    (what the old 'requests' based script used) first, then the system store."""
+def _open_url(req, timeout=60):
+    """Open any URL. Python's own certificate store on this PC can reject a site's chain (Cielo did, Dropbox may too),
+    so try the certifi bundle first, then the system store. Real HTTP errors (403, 404 ...) are raised as they are."""
     import ssl
     ctxs = []
-    if not CIELO_SSL_VERIFY:
+    if not CIELO_SSL_VERIFY and "cielocinema.com" in req.full_url.lower():
         ctxs.append(ssl._create_unverified_context())
     else:
         try:
@@ -1174,7 +1174,9 @@ def _open_cielo(req):
     last = None
     for ctx in ctxs:
         try:
-            return urllib.request.urlopen(req, timeout=60, context=ctx)
+            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        except urllib.error.HTTPError:
+            raise
         except urllib.error.URLError as e:
             if "CERTIFICATE_VERIFY_FAILED" not in str(e):
                 raise
@@ -1182,14 +1184,30 @@ def _open_cielo(req):
     raise last
 
 
+def _open_cielo(req):
+    return _open_url(req, 60)
+
+
+AD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "application/zip,application/octet-stream,*/*;q=0.8",
+}
+
+
 def download_ad(url):
-    """Download one Cielo ZIP and unzip it into ADS_TARGET_ROOT. Returns (folder, note)."""
+    """Download one ad ZIP (Cielo weekly ad or a Dropbox special ad) and unzip it into ADS_TARGET_ROOT. Returns (folder, note).
+    Raises an error that says what actually came back (HTTP code, a web page instead of a ZIP, a bad ZIP ...)."""
     import tempfile
     import zipfile
     os.makedirs(ADS_TARGET_ROOT, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    opener = _open_cielo if "cielocinema.com" in url.lower() else (lambda rq: urllib.request.urlopen(rq, timeout=300))
-    with opener(req) as r:
+    req = urllib.request.Request(url, headers=AD_HEADERS)
+    try:
+        r = _open_url(req, 300)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("HTTP %s from %s (%s)" % (e.code, urllib.parse.urlparse(url).netloc, e.reason))
+    except urllib.error.URLError as e:
+        raise RuntimeError("could not reach %s (%s)" % (urllib.parse.urlparse(url).netloc, e.reason))
+    with r:
         fn = _ad_filename(r, url)
         unique = os.path.splitext(fn)[0]
         final = os.path.join(ADS_TARGET_ROOT, unique)
@@ -1200,9 +1218,17 @@ def download_ad(url):
             zpath = os.path.join(tmp, fn)
             with open(zpath, "wb") as fh:
                 shutil.copyfileobj(r, fh, 1024 * 1024)
+            with open(zpath, "rb") as fh:
+                head = fh.read(4)
+            if head[:2] != b"PK":
+                kind = (r.headers.get("Content-Type", "") or "?").split(";")[0]
+                raise RuntimeError("got %s instead of a ZIP (%d bytes). The link may need a login or have expired" % (kind, os.path.getsize(zpath)))
             ext = os.path.join(tmp, "x")
-            with zipfile.ZipFile(zpath) as z:
-                z.extractall(ext)
+            try:
+                with zipfile.ZipFile(zpath) as z:
+                    z.extractall(ext)
+            except zipfile.BadZipFile:
+                raise RuntimeError("the download was cut off or is not a valid ZIP (%d bytes)" % os.path.getsize(zpath))
             shutil.move(ext, final)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1301,7 +1327,7 @@ def ads_housekeeping(S):
             if not (m and os.path.isdir(full)):
                 continue
             try:
-                if (t - datetime.strptime(m.group(1), "%Y%m%d").date()).days > ADS_WEEKLY_DELETE_DAYS:
+                if (t - datetime.strptime(m.group(1), "%Y%m%d").date()).days >= ADS_WEEKLY_DELETE_DAYS:
                     archive_ad(full)
                     did.append("archived weekly ad " + item)
             except Exception as e:
@@ -1344,7 +1370,7 @@ def ads_cycle(S, problems, dry=False):
             log("Ad download failed (try %d/%d): %s - %s" % (a["tries"], ADS_MAX_TRIES, a["subj"], e))
             if a["tries"] >= ADS_MAX_TRIES:
                 a["status"] = "failed"
-                problems.append("ad download FAILED after %d tries: %s (%s)" % (ADS_MAX_TRIES, a["subj"][:60], e))
+                problems.append("ad download FAILED after %d tries: %s (%s). Download it by hand: %s" % (ADS_MAX_TRIES, a["subj"][:60], e, url))
     if not dry:
         for line in ads_housekeeping(S):
             log("Ads: " + line)
@@ -2477,6 +2503,19 @@ def compose_alerts(S, plan, specials, problems):
     return sec
 
 
+def _ad_is_over(a, folder):
+    """True when the ad has nothing left to run: a weekly ad whose week is over, or a special ad past its end date."""
+    t = today()
+    m = re.match(r"^sv_(\d{8})_", os.path.basename(folder), re.I)
+    if m:
+        try:
+            return (t - datetime.strptime(m.group(1), "%Y%m%d").date()).days >= ADS_WEEKLY_DELETE_DAYS
+        except ValueError:
+            return False
+    end = _d(a.get("end", ""))
+    return bool(end and t > end)
+
+
 def ads_to_ingest(S, plan):
     """Downloaded ads (not archived) whose CPLs are not on either projector yet. Only trusts a plan with a projector scan."""
     inst = (plan or {}).get("inst") or {}
@@ -2487,6 +2526,8 @@ def ads_to_ingest(S, plan):
     for a in S.get("ads", {}).values():
         f = a.get("folder") or ""
         if a.get("status") != "done" or a.get("archived") or not f or not os.path.isdir(f):
+            continue
+        if _ad_is_over(a, f):
             continue
         ids = [(c.get("id") or "").lower() for c in a.get("cpls", []) if c.get("id")]
         if ids and not any(i in have for i in ids):
@@ -2974,6 +3015,7 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--reset", action="store_true")
     ap.add_argument("--dump-installed", action="store_true", help="read both projectors fresh and write installed_dump.csv (names, run lengths, FFEC)")
+    ap.add_argument("--get-ad", metavar="URL", help="download one ad ZIP link now (a Dropbox special or a Cielo link) and show exactly what happens, for testing")
     ap.add_argument("--pdf", help="read one bulletin PDF now (for testing) and show what it found")
     args = ap.parse_args()
 
@@ -2988,6 +3030,14 @@ def main():
     if args.dump_installed:
         dump_installed()
         return 0
+    if args.get_ad:
+        try:
+            folder, note = download_ad(args.get_ad)
+            print("OK: %s (%s)" % (folder, note))
+            return 0
+        except Exception as e:
+            print("FAILED: %s" % e)
+            return 1
     if args.pdf:
         b = parse_bulletin(pdf_to_text(args.pdf))
         print("%s: %d catalog rows, %d slugs, %d on the remove list, %d new-content rows" % (

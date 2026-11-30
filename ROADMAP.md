@@ -9,9 +9,12 @@
 - Permanent history of every saved plan (can't be edited or deleted)
 - Hidden admin page with its own password
 
+- Pick and swap trailers on a playlist, held-over films default to the earlier run's trailers, cross promo, Thursday end default, manual playlist calculator, 30 minute preshow target
+- Script: every ad download goes through the certifi first opener and says exactly what failed, weekly ad folders are archived on day 7, finished weeks no longer show as "not ingested yet"
+
 ## Up next (small, soon)
 - Switch the app to `DATA_SOURCE=sheet` on vm1 and check a real week's plan against a hand built one
-- Watch the first Dropbox special ad download on the theatre PC
+- Watch the first Dropbox special ad download on the theatre PC (test one by hand with `python trailer_automation.py --get-ad "<dropbox link>"`)
 
 ## Next (the big one): trailer management moves into this app
 Goal: this app becomes the source of truth for trailers, ads, features and run lengths. The spreadsheet stops being the database.

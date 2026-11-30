@@ -6,7 +6,9 @@
  *  - Feature (the film itself) starts EXACTLY leadMin (10) minutes after the posted showtime.
  *  - Playlist start time = showtime + 10:00 - (preshow length, including 10s reframe pauses).
  *  - Trailers: same rating or below, never the film itself, soonest-releasing N are picked
- *    (release >= first day of the playlist) and then played furthest-out first.
+ *    (release >= first day of the playlist) and then played furthest-out first. A film that is
+ *    also playing in the theatre (same rating or lower) always gets its trailer, released or not.
+ *    The preshow aims for 30 minutes (25 minimum, 35 soft ceiling).
  *  - Playlists are named "SVW## Title" and split at SV week boundaries (Monday) and whenever
  *    an ad changes mid week (suffix .5, .6, ...).
  *  - Theatre swaps if turnaround < 15 min, 5 min is the hard minimum, otherwise flag it.
@@ -31,8 +33,9 @@
     maxRunDays: 7, // never schedule a film for more than this many days (bookings aren't known past that)
     gapIdealMin: 15, // ideal minimum between a show ending and the next preshow starting
     gapHardMin: 5, // absolute minimum turnaround
-    preshowMinMin: 25,
-    preshowMaxMin: 30,
+    preshowMinMin: 25, // shortest preshow that still counts as on target
+    preshowIdealMin: 30, // the number the picker aims for (3:30 show starts at 3:10, feature at 3:40)
+    preshowMaxMin: 35, // soft ceiling, going over is fine and is never warned about (turnaround warnings still apply)
     trailerRange: [2, 7],
     pauseSec: 10, // every Projector Flat / Scope / F-200 cue pauses the playlist this long
     blackStartSec: 60,
@@ -309,29 +312,69 @@
       .join('|')
 
   /* ------------------------------------------------------------- trailers */
-  function pickTrailers(ctx, film, segStart, n) {
+  function eligibleTrailers(ctx, film) {
     const fk = film.framing === 'SCOPE' ? 'scope' : 'flat'
-    const cands = ctx.trailers.filter(
-      (t) =>
-        t.rank !== -1 &&
-        t.rank <= film.rank &&
-        t[fk] &&
-        !sameTitle(t.title, film.title) &&
-        !film.exclude.has(t.key)
-    )
+    return ctx.trailers.filter((t) => t.rank !== -1 && t.rank <= film.rank && t[fk] && !sameTitle(t.title, film.title))
+  }
+
+  /**
+   * extra.promo = titles of the other films playing in the theatre during this playlist (same rating or lower).
+   * Their trailers are always included, whatever their release date.
+   * film.trailerKeys = a hand-picked list (play order). It replaces the automatic pick when it still has usable entries.
+   */
+  function pickTrailers(ctx, film, segStart, n, extra) {
+    extra = extra || {}
+    const fk = film.framing === 'SCOPE' ? 'scope' : 'flat'
+    const cands = eligibleTrailers(ctx, film).filter((t) => !film.exclude.has(t.key))
+    const toItem = (t, flags) =>
+      Object.assign(
+        {
+          key: t.key,
+          title: t.title,
+          version: t.version,
+          rating: t.rating,
+          releaseDate: t.releaseDate,
+          cpl: t[fk].cpl,
+          runtime: t[fk].runtime,
+          backfill: false,
+          lower: false,
+          promo: false,
+          picked: false,
+        },
+        flags
+      )
+
+    const wanted = Array.isArray(film.trailerKeys) ? film.trailerKeys : []
+    let dropped = []
+    if (wanted.length) {
+      const byKey = new Map(cands.map((t) => [t.key, t]))
+      const list = []
+      for (const k of wanted) {
+        const t = byKey.get(k)
+        if (t && !list.some((x) => x.key === k)) list.push(toItem(t, { picked: true }))
+        else if (!t) dropped.push(k)
+      }
+      if (list.length) return { list, available: cands.length, custom: true, dropped }
+    }
+
     const isUp = (t) => t.releaseDate && t.releaseDate >= segStart
     const soonest = (a, b) => a.releaseDate.localeCompare(b.releaseDate) || a.order - b.order
     const recent = (a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || '') || b.order - a.order
+    const promoTitles = extra.promo || []
+    const isPromo = (t) => promoTitles.some((p) => sameTitle(t.title, p))
+    const promoList = cands.filter(isPromo).sort((a, b) => (a.releaseDate || '').localeCompare(b.releaseDate || '') || a.order - b.order)
+    const rest = cands.filter((t) => !isPromo(t))
     // Pools in priority order: same-rating upcoming, lower-rating upcoming,
     // then (only if we have to) already-released same-rating, already-released lower-rating.
     const pools = [
-      { list: cands.filter((t) => t.rank === film.rank && isUp(t)).sort(soonest), backfill: false },
-      { list: cands.filter((t) => t.rank < film.rank && isUp(t)).sort(soonest), backfill: false },
-      { list: cands.filter((t) => t.rank === film.rank && !isUp(t)).sort(recent), backfill: true },
-      { list: cands.filter((t) => t.rank < film.rank && !isUp(t)).sort(recent), backfill: true },
+      { list: rest.filter((t) => t.rank === film.rank && isUp(t)).sort(soonest), backfill: false },
+      { list: rest.filter((t) => t.rank < film.rank && isUp(t)).sort(soonest), backfill: false },
+      { list: rest.filter((t) => t.rank === film.rank && !isUp(t)).sort(recent), backfill: true },
+      { list: rest.filter((t) => t.rank < film.rank && !isUp(t)).sort(recent), backfill: true },
     ]
-    const chosen = []
-    for (const p of pools) for (const t of p.list) if (chosen.length < n) chosen.push({ t, backfill: p.backfill })
+    // trailers of the other films showing here always go in and never get cut by the count
+    const chosen = promoList.map((t) => ({ t, backfill: false, promo: true }))
+    for (const p of pools) for (const t of p.list) if (chosen.length < n) chosen.push({ t, backfill: p.backfill, promo: false })
     // asc by release then reverse => furthest-out first, ties flip sheet order
     chosen.sort(
       (a, b) =>
@@ -339,18 +382,10 @@
     )
     chosen.reverse()
     return {
-      list: chosen.map(({ t, backfill }) => ({
-        key: t.key,
-        title: t.title,
-        version: t.version,
-        rating: t.rating,
-        releaseDate: t.releaseDate,
-        cpl: t[fk].cpl,
-        runtime: t[fk].runtime,
-        backfill,
-        lower: t.rank < film.rank,
-      })),
+      list: chosen.map(({ t, backfill, promo }) => toItem(t, { backfill, promo, lower: !promo && t.rank < film.rank })),
       available: cands.length,
+      custom: false,
+      dropped,
     }
   }
 
@@ -392,7 +427,8 @@
         cpl: t.cpl,
         runtime: t.runtime,
         trailerKey: t.key,
-        note: `${t.rating || 'NR'} · opens ${t.releaseDate ? fmtShortDate(t.releaseDate) : '?'}${t.backfill ? ' · already released' : ''}${t.lower ? ' · lower rating, not enough same-rating' : ''}`,
+        promo: !!t.promo,
+        note: `${t.rating || 'NR'} · opens ${t.releaseDate ? fmtShortDate(t.releaseDate) : '?'}${t.promo ? ' · also playing in the theatre' : ''}${t.backfill ? ' · already released' : ''}${t.lower ? ' · lower rating, not enough same-rating' : ''}`,
       })
     )
     const firstTrailerSlot = chevy || trItems[0]
@@ -456,34 +492,42 @@
 
   function buildSegmentPlaylist(ctx, cfg, film, seg) {
     const [lo, hi] = cfg.trailerRange
-    const mid = ((cfg.preshowMinMin + cfg.preshowMaxMin) / 2) * 60
+    const ideal = cfg.preshowIdealMin * 60
+    const floor = cfg.preshowMinMin * 60
+    const ceil = cfg.preshowMaxMin * 60
+    const extra = { promo: seg.promo || [] }
+    const wantsPicks = Array.isArray(film.trailerKeys) && film.trailerKeys.length > 0
+    // hand picks only count when at least one of them is still usable, otherwise the automatic pick takes over
+    const handPicked = wantsPicks && pickTrailers(ctx, film, seg.start, 0, extra).custom
     let counts
-    if (film.trailerCount) counts = [film.trailerCount]
+    if (handPicked) counts = [0]
+    else if (film.trailerCount) counts = [film.trailerCount]
     else {
       counts = []
       for (let n = lo; n <= hi; n++) counts.push(n)
     }
     let best = null
     for (const n of counts) {
-      const { list, available } = pickTrailers(ctx, film, seg.start, n)
+      const picked = pickTrailers(ctx, film, seg.start, n, extra)
+      const list = picked.list
       if (!list.length && n > counts[0] && best) continue
       const built = assemble(ctx, cfg, film, seg, list)
       const pre = built.preshowSec
-      const lo_ = cfg.preshowMinMin * 60
-      const hi_ = cfg.preshowMaxMin * 60
-      const outside = pre < lo_ ? lo_ - pre : pre > hi_ ? pre - hi_ : 0
-      const score = [outside > 0 ? 1 : 0, Math.round(outside), Math.abs(list.length - 4.5), Math.abs(pre - mid)]
-      if (list.length < n) score[2] += 100 // couldn't fill the count, prefer ones that could
-      if (!best || cmpArr(score, best.score) < 0) best = { score, built, n: list.length, available }
+      // tiers: under the minimum is worst, over the soft ceiling is next, then closest to the 30 minute target (longer wins a tie)
+      const score = [pre < floor ? 1 : 0, pre > ceil ? 1 : 0, list.length < n ? 1 : 0, Math.round(Math.abs(pre - ideal)), pre < ideal ? 1 : 0]
+      if (!best || cmpArr(score, best.score) < 0) best = { score, built, n: list.length, available: picked.available, picked }
     }
     const b = best.built
     const w = b.warnings
     if (!b.trailers.length) w.push({ level: 'error', text: `No eligible trailers (rating ${film.rating} or below)` })
     if (b.trailers.some((t) => t.backfill))
       w.push({ level: 'warn', text: 'Not enough upcoming trailers, so some already-released ones were used' })
-    const preMin = b.preshowSec / 60
-    if (preMin < cfg.preshowMinMin || preMin > cfg.preshowMaxMin)
-      w.push({ level: 'warn', text: `Preshow is ${fmtHMS(b.preshowSec)}, outside your ${cfg.preshowMinMin}-${cfg.preshowMaxMin} min target` })
+    if (handPicked && best.picked.dropped.length)
+      w.push({ level: 'warn', text: `${best.picked.dropped.length} hand-picked trailer(s) are not on the sheet anymore (or not allowed for ${film.rating}), so they were left out` })
+    if (wantsPicks && !handPicked)
+      w.push({ level: 'warn', text: 'None of the hand-picked trailers are usable anymore, so the automatic picks were used' })
+    if (b.preshowSec < floor)
+      w.push({ level: 'warn', text: `Preshow is ${fmtHMS(b.preshowSec)}, shorter than your ${cfg.preshowMinMin} min minimum` })
     return b
   }
   function cmpArr(a, b) {
@@ -553,6 +597,7 @@
       slots: f.slots || [],
       trailerCount: f.trailerCount || null,
       exclude: new Set(f.exclude || []),
+      trailerKeys: Array.isArray(f.trailerKeys) ? f.trailerKeys.slice() : null,
     }
   }
 
@@ -589,7 +634,17 @@
         continue
       }
       film.segments = segmentsFor(ctx, cfg, film)
+      films.push(film)
+    }
+
+    // Build the playlists after every film is known, so each one can see what else is playing with it.
+    // A film showing in the theatre at the same rating or lower gets its trailer on this film's playlist, released or not.
+    // It never goes the other way, a higher rated film's trailer is never put on a lower rated film.
+    for (const film of films) {
       for (const seg of film.segments) {
+        seg.promo = films
+          .filter((o) => o !== film && o.rank !== -1 && o.rank <= film.rank && o.start <= seg.end && o.end >= seg.start)
+          .map((o) => o.title)
         const pl = buildSegmentPlaylist(ctx, cfg, film, seg)
         pl.id = `${film.id}|${seg.start}`
         pl.film = film
@@ -605,7 +660,6 @@
         seg.playlist = pl
         for (const w of pl.warnings) if (w.level !== 'info') flag(w.level, `${pl.name}: ${w.text}`)
       }
-      films.push(film)
     }
 
     // ---- per-day shows + theatre assignment
@@ -789,16 +843,16 @@
     const clk = fmtClock
     return {
       films: plan.films.map((f) => ({
-        title: f.title, rating: f.rating, framing: f.framing, start: f.start, end: f.end, slots: f.slots,
+        id: f.id, title: f.title, rating: f.rating, framing: f.framing, start: f.start, end: f.end, slots: f.slots,
         runtimeSec: f.feature.runtime, ffecSec: f.feature.ffec, cpl: f.feature.cpl,
       })),
       playlists: plan.playlists.map((pl) => ({
-        name: pl.name, title: pl.title, svw: pl.svw, suffix: pl.suffix, start: pl.start, end: pl.end,
+        name: pl.name, filmId: pl.film.id, title: pl.title, svw: pl.svw, suffix: pl.suffix, start: pl.start, end: pl.end,
         rating: pl.rating, framing: pl.framing, screens: pl.screenList,
         preshowSec: pl.preshowSec, featureTC: pl.featureTC, featureRuntimeSec: pl.featureRuntime,
         totalTC: pl.totalTC, totalWall: pl.totalWall, reliable: pl.reliable,
         warnings: pl.warnings,
-        items: pl.items.map((it, i) => ({ n: i + 1, kind: it.kind, label: it.label, cpl: it.cpl, runtimeSec: it.runtime, tc: it.tc, wallSec: it.wall, cues: it.cues, note: it.note })),
+        items: pl.items.map((it, i) => ({ n: i + 1, kind: it.kind, label: it.label, cpl: it.cpl, runtimeSec: it.runtime, tc: it.tc, wallSec: it.wall, cues: it.cues, note: it.note, trailerKey: it.trailerKey || '' })),
       })),
       schedule: plan.schedule.map((e) => ({
         playlist: e.pl.name, screen: e.screen, slotId: e.slot.id, showtime: e.showtime,
@@ -828,6 +882,41 @@
   function nextFriday(today) {
     return addDays(today, ((5 - dow(today) + 6) % 7) + 1)
   }
+  // Changing a start date sets the end to the first Thursday after it (theatre weeks run Friday to Thursday),
+  // but never past the longest run allowed, so a Thursday start ends on the Wednesday.
+  function endForStart(start, maxDays) {
+    const cap = addDays(start, (maxDays || DEFAULT_CFG.maxRunDays) - 1)
+    let d = addDays(start, 1)
+    while (dow(d) !== 4) d = addDays(d, 1)
+    return d > cap ? cap : d
+  }
+
+  // Reframe pauses that happen before the feature starts: a Scope film has none, Flat has one, F-200 has two.
+  const pausesFor = (framing) => (framing === 'F200' ? 2 : framing === 'FLAT' ? 1 : 0)
+
+  /**
+   * Manual playlist helper. You know where the feature starts in the playlist (the GDC timecode, not counting the
+   * reframe pauses) and the posted showtime. This gives the schedule start time and the end times.
+   * o = { showSec, featureTC, pauses, runtime, ffec }
+   */
+  function manualTimes(cfgIn, o) {
+    const cfg = Object.assign({}, DEFAULT_CFG, cfgIn || {})
+    const preshowSec = o.featureTC + o.pauses * cfg.pauseSec
+    const featureStartSec = o.showSec + cfg.leadMin * 60
+    const startSec = Math.round(featureStartSec - preshowSec)
+    const hasRun = o.runtime != null && !isNaN(o.runtime)
+    const featureEndSec = hasRun ? featureStartSec + o.runtime : null
+    return {
+      preshowSec,
+      startSec,
+      startClock: fmtClock(startSec),
+      featureStartSec,
+      featureEndSec,
+      endSec: hasRun ? featureEndSec + cfg.blackEndSec : null,
+      creditsSec: o.ffec != null && !isNaN(o.ffec) ? featureStartSec + o.ffec : null,
+    }
+  }
+
   function defaultDates(feature, today) {
     const start = feature.openDate && feature.openDate > today ? feature.openDate : nextFriday(today)
     return { start, end: addDays(start, 6) }
@@ -835,8 +924,8 @@
 
   return {
     RATINGS, DEFAULT_CFG, DEFAULT_SLOTS,
-    loadData, buildPlan, summarize, findAd, pickTrailers,
-    defaultFilmSlots, defaultDates,
+    loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
+    defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },
   }
 })
