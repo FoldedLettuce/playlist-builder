@@ -33,7 +33,7 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 
 - `--check` tests every connection
 - `--dry-run` shows the plan and sends nothing
-- KDMs: any email with a KDM in the subject or an attachment name has its KDM files (loose `.xml` or inside a `.zip`) saved as they came into `Keys` inside the ads folder (`KDM_DIR` changes it). Other `.xml` files are ignored. The first run after an update also looks back `KDM_LOOKBACK_DAYS` days once. Nothing is uploaded to the servers
+- KDMs: any email from `digital.keys@bydeluxe.com` (or with KDM in the subject or an attachment name) has its KDM files (loose `.xml` or inside a `.zip`) saved as they came into `Keys` inside the ads folder (`KDM_DIR` changes it). Other `.xml` files are ignored. The first run after an update also looks back `KDM_LOOKBACK_DAYS` days once. Nothing is uploaded to the servers
 - The LOG Discord channel gets a line every run, and the full log lines of any run that downloaded, archived, saved a key, or hit an error (`LOG_DETAIL`)
 - `--get-ad "<link>"` downloads one ad ZIP right now (a Dropbox special or a Cielo link) and prints exactly what happened. Good for testing a link that failed
 - `--dump-installed` reads both projectors fresh into `installed_dump.csv` (names, run lengths, FFEC)
@@ -54,3 +54,4 @@ Things you type on the Printout under the EXCLUDE line:
 - The Special Advertisements table as before. Chevy dates are read from it unless a campaign email already gave them.
 
 Alerts land in the main Discord channel under "Playlist Data tab". Rows the script cannot date or time safely are left out of the tab until the alert is fixed.
+- Version check: the first run after the launcher swaps in a new script posts `Script updated: now running version abc12345 (was ...)` to the Discord log channel (the version is the first 8 characters of the file's sha256).
