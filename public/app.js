@@ -11,6 +11,7 @@
   let state = loadState()
   const openPlaylists = new Set()
   let lastPlan = null
+  let recent = [] // trailers of recently saved playlists, from /api/recent
   let noteText = ''
   let saveMsg = ''
 
@@ -18,9 +19,12 @@
   function loadState() {
     try {
       const s = JSON.parse(localStorage.getItem(LS_KEY))
-      if (s && Array.isArray(s.films) && Array.isArray(s.slots)) return s
+      if (s && Array.isArray(s.films) && Array.isArray(s.slots)) {
+        if (!s.calc) s.calc = newCalc()
+        return s
+      }
     } catch (e) {}
-    return { films: [newFilm(), newFilm()], slots: JSON.parse(JSON.stringify(PB.DEFAULT_SLOTS)), slotsTouched: false }
+    return { films: [newFilm(), newFilm()], slots: JSON.parse(JSON.stringify(PB.DEFAULT_SLOTS)), slotsTouched: false, calc: newCalc() }
   }
   function save() {
     try {
@@ -28,7 +32,11 @@
     } catch (e) {}
   }
   function newFilm() {
-    return { id: 'f' + idSeq++, featureKey: '', start: '', end: '', datesTouched: false, slots: [], ratingOverride: '', trailerCount: 0, exclude: [] }
+    // trailerMode: '' = reuse the earlier run's trailers when there is one, 'auto' = fresh automatic picks, 'custom' = your own list (trailerKeys)
+    return { id: 'f' + idSeq++, featureKey: '', start: '', end: '', datesTouched: false, endTouched: false, slots: [], ratingOverride: '', trailerCount: 0, exclude: [], trailerKeys: null, trailerMode: '' }
+  }
+  function newCalc() {
+    return { showtime: '15:30', min: '', sec: '', featureKey: '', pauses: '' }
   }
   function applyDefaultSlots() {
     if (state.slotsTouched) return
@@ -61,6 +69,7 @@
       if (!r.ok) throw new Error('HTTP ' + r.status)
       meta = await r.json()
       ctx = PB.loadData(meta.rows)
+      await loadRecent()
       document.getElementById('dataStatus').textContent =
         `${meta.source === 'sample' ? 'SAMPLE data' : 'Sheet'} · ${ctx.features.length} features · ${ctx.trailers.length} trailers · loaded ${new Date(meta.fetchedAt).toLocaleTimeString()}`
       // drop selections that vanished from the sheet
@@ -75,13 +84,53 @@
     }
   }
 
+  async function loadRecent() {
+    try {
+      const r = await fetch('api/recent?today=' + todayISO(), { credentials: 'same-origin' })
+      if (r.ok) recent = (await r.json()).playlists || []
+    } catch (e) {
+      recent = []
+    }
+  }
+
+  /* ------------------------------------------------------ trailer memory */
+  // The saved run of the same film that ended just before this one starts (a held over film). Its trailers become the default.
+  function inheritedTrailers(f) {
+    const feat = ctx.features.find((x) => x.key === f.featureKey)
+    if (!feat || !f.start || !recent.length) return null
+    const same = recent
+      .filter((p) => U.normTitle(p.title) === U.normTitle(feat.title) && p.start < f.start && p.end < f.start && U.daysBetween(p.end, f.start) <= 7)
+      .sort((a, b) => b.end.localeCompare(a.end) || b.planId - a.planId)[0]
+    if (!same) return null
+    const keys = []
+    for (const t of same.trailers) {
+      const m =
+        ctx.trailers.find((x) => t.key && x.key === t.key) ||
+        ctx.trailers.find((x) => (x.scope && x.scope.cpl === t.cpl) || (x.flat && x.flat.cpl === t.cpl))
+      if (m && !keys.includes(m.key)) keys.push(m.key)
+    }
+    return keys.length ? { keys, planId: same.planId, end: same.end } : null
+  }
+  // Which trailers a film uses right now: your own list, the earlier run's list, or the automatic pick (keys = null)
+  function trailerSource(f) {
+    if (f.trailerMode === 'custom' && f.trailerKeys && f.trailerKeys.length) return { source: 'custom', keys: f.trailerKeys }
+    if (f.trailerMode !== 'auto') {
+      const h = inheritedTrailers(f)
+      if (h) return { source: 'history', keys: h.keys, from: h }
+    }
+    return { source: 'auto', keys: null }
+  }
+
   /* --------------------------------------------------------------- render */
   function render() {
     if (!ctx) return
     save()
     const input = {
       slots: state.slots,
-      films: state.films.map((f) => ({ id: f.id, featureKey: f.featureKey, start: f.start, end: f.end, slots: f.slots, ratingOverride: f.ratingOverride, trailerCount: f.trailerCount, exclude: f.exclude })),
+      films: state.films.map((f) => {
+        const ts = f.featureKey ? trailerSource(f) : { keys: null }
+        return { id: f.id, featureKey: f.featureKey, start: f.start, end: f.end, slots: f.slots, ratingOverride: f.ratingOverride, trailerCount: ts.keys ? 0 : f.trailerCount, exclude: ts.keys ? [] : f.exclude, trailerKeys: ts.keys }
+      }),
     }
     let plan
     try {
@@ -102,11 +151,12 @@
       saveBar(plan),
       plan.schedule.length || plan.playlists.length ? theaterCard(plan) + playlistsCard(plan) + scheduleCard(plan) : emptyState(),
       dataNotes(),
+      calcCard(),
     ].join('')
     document.getElementById('app').innerHTML = html
     restoreOpen()
     document.getElementById('footnote').innerHTML =
-      `Feature starts <b>${CFG.leadMin}:00</b> after the posted showtime. Playlist start = showtime + ${CFG.leadMin}:00 − preshow length. ` +
+      `Feature starts <b>${CFG.leadMin}:00</b> after the posted showtime. Playlist start = showtime + ${CFG.leadMin}:00 − preshow length. Preshow aims for ${CFG.preshowIdealMin} min (${CFG.preshowMinMin} minimum). ` +
       `Each Projector Flat / Scope / F-200 cue pauses the playlist ${CFG.pauseSec}s and is counted. Turnaround target ≥ ${CFG.gapIdealMin} min, minimum ${CFG.gapHardMin} min. ` +
       `SV weeks start Monday and restart at the first Monday of the calendar year. A film can run at most ${CFG.maxRunDays} days.`
   }
@@ -193,6 +243,7 @@
               ${state.films.length > 1 ? `<a href="#" class="ml-2 x-btn" data-act="remove" data-film="${f.id}" title="Remove film">&#10005;</a>` : ''}
             </div>
           </div>
+          ${trailerBanner(f)}
           ${f.exclude.length ? `<div class="small text-muted">Skipping trailers: ${f.exclude.map((k) => esc((ctx.trailers.find((t) => t.key === k) || {}).title || k)).join(', ')} <a href="#" data-act="unexclude" data-film="${f.id}">(undo)</a></div>` : ''}
         </div>`
       })
@@ -209,6 +260,59 @@
         ${state.slotsTouched ? `<a href="#" class="ml-3 small" data-act="resetslots">reset showtime picks</a>` : ''}
       </div>
     </div></div>`
+  }
+
+  function trailerBanner(f) {
+    if (!f.featureKey) return ''
+    const ts = trailerSource(f)
+    const link = (act, text) => `<a href="#" data-act="${act}" data-film="${f.id}">${text}</a>`
+    if (ts.source === 'history')
+      return `<div class="small text-muted">&#128279; Same ${ts.keys.length} trailers as the earlier run that ended ${dayLabel(ts.from.end)} (saved plan #${ts.from.planId}). Swap any of them in the playlist below, or ${link('freshtrailers', 'pick fresh ones instead')}.</div>`
+    if (ts.source === 'custom') return `<div class="small text-muted">&#9998; Hand-picked trailers. ${link('autotrailers', 'Back to automatic')}</div>`
+    if (f.trailerMode === 'auto' && inheritedTrailers(f)) return `<div class="small text-muted">Fresh automatic picks. ${link('usehistory', 'Reuse the earlier run\'s trailers')}</div>`
+    return ''
+  }
+
+  /* ---- manual calculator */
+  function calcResult() {
+    const c = state.calc
+    const showSec = U.parseHM(c.showtime)
+    const feat = ctx.features.find((x) => x.key === c.featureKey)
+    const tc = (parseInt(c.min, 10) || 0) * 60 + (parseInt(c.sec, 10) || 0)
+    if (showSec == null) return '<div class="text-muted small">Enter the posted showtime.</div>'
+    if (c.min === '' && c.sec === '') return '<div class="text-muted small">Enter how far into the playlist the feature starts (minutes and seconds).</div>'
+    const pauses = c.pauses === '' ? (feat ? PB.pausesFor(feat.framing) : 0) : parseInt(c.pauses, 10)
+    const m = PB.manualTimes(CFG, { showSec, featureTC: tc, pauses, runtime: feat ? feat.runtime : null, ffec: feat ? feat.ffec : null })
+    const row = (label, val, big) => `<tr><td>${label}</td><td class="mono nowrap ${big ? 'big-time' : ''}">${val == null ? '<span class="text-muted">pick the feature CPL</span>' : copyable(U.fmtClock(val))}</td></tr>`
+    const short = m.preshowSec < CFG.preshowMinMin * 60 ? `<div class="small text-warning mt-1">Preshow is ${U.fmtHMS(m.preshowSec)}, shorter than your ${CFG.preshowMinMin} min minimum.</div>` : ''
+    return `<table class="table table-sm table-bordered bg-white mb-1" style="max-width:420px"><tbody>
+      ${row('Schedule it at', m.startSec, true)}
+      ${row('Feature starts', m.featureStartSec)}
+      ${row('Feature ends', m.featureEndSec)}
+      ${row('Show ends (after the 5s black)', m.endSec)}
+      ${m.creditsSec == null ? '' : row('Credits cue lands at', m.creditsSec)}
+      </tbody></table>
+      <div class="small text-muted">Preshow ${U.fmtHMS(m.preshowSec)} (${U.fmtHMS(tc)} of clips${pauses ? ` + ${pauses} reframe pause${pauses > 1 ? 's' : ''} of ${CFG.pauseSec}s` : ''}).${feat ? '' : ' Pick the feature CPL for the end times.'}</div>${short}`
+  }
+  function calcCard() {
+    const c = state.calc
+    const feats = ctx.features
+      .map((f) => `<option value="${esc(f.key)}" ${f.key === c.featureKey ? 'selected' : ''}>${esc(f.title)} (${esc(f.rating || 'NR')} · ${f.framing === 'F200' ? 'F-200' : f.framing.toLowerCase()})</option>`)
+      .join('')
+    const pauseOpt = (v, t) => `<option value="${v}" ${String(c.pauses) === v ? 'selected' : ''}>${t}</option>`
+    return `<details class="card mb-3" data-id="calc"><summary class="card-header py-2"><span class="section-title">5. Manual playlist calculator</span>
+        <small class="text-muted"> (building one by hand? type where the feature starts and the showtime)</small></summary>
+      <div class="card-body">
+        <div class="form-row align-items-end">
+          <div class="col-auto mb-2"><label class="small mb-0">Posted showtime</label><input type="time" class="form-control form-control-sm" style="width:120px" value="${esc(c.showtime)}" data-calc="showtime"></div>
+          <div class="col-auto mb-2"><label class="small mb-0">Feature starts at (into the playlist)</label>
+            <div class="input-group input-group-sm"><input type="number" min="0" max="120" class="form-control" style="width:70px" placeholder="min" value="${esc(c.min)}" data-calc="min"><div class="input-group-append"><span class="input-group-text">min</span></div>
+            <input type="number" min="0" max="59" class="form-control" style="width:70px" placeholder="sec" value="${esc(c.sec)}" data-calc="sec"><div class="input-group-append"><span class="input-group-text">sec</span></div></div></div>
+          <div class="col-md-4 mb-2"><label class="small mb-0">Feature CPL</label><select class="custom-select custom-select-sm" data-calc="featureKey"><option value="">Pick the feature…</option>${feats}</select></div>
+          <div class="col-auto mb-2"><label class="small mb-0">Reframe pauses before it</label><select class="custom-select custom-select-sm" data-calc="pauses">${pauseOpt('', 'from the CPL')}${pauseOpt('0', '0 (scope)')}${pauseOpt('1', '1 (flat)')}${pauseOpt('2', '2 (F-200)')}</select></div>
+        </div>
+        <div id="calcOut">${calcResult()}</div>
+      </div></details>`
   }
 
   /* ---- flags */
@@ -250,6 +354,12 @@
         const id = pl.id
         const builtOn = pl.screenList.map((n) => `<span class="badge badge-info mr-1">${scr(n)}</span>`).join('')
         const warns = pl.warnings.filter((w) => w.level !== 'info')
+        const elig = PB.eligibleTrailers(ctx, pl.film)
+          .filter((t) => !pl.trailers.some((x) => x.key === t.key))
+          .sort((a, b) => (a.releaseDate && a.releaseDate >= pl.start ? 0 : 1) - (b.releaseDate && b.releaseDate >= pl.start ? 0 : 1) || (a.releaseDate || '9').localeCompare(b.releaseDate || '9'))
+        const optHtml = elig.map((t) => `<option value="${esc(t.key)}">${esc(t.title)} · ${esc(t.rating || 'NR')}${t.releaseDate ? ' · ' + (t.releaseDate >= pl.start ? 'opens ' : 'opened ') + U.fmtShortDate(t.releaseDate) : ''}</option>`).join('')
+        const swap = (it) =>
+          optHtml ? ` <select class="custom-select custom-select-sm d-inline-block w-auto ml-2" style="max-width:130px" data-act="swap" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-key="${esc(it.trailerKey)}"><option value="">swap…</option>${optHtml}</select>` : ''
         const rows = pl.items
           .map((it, i) => {
             const cues = it.cues
@@ -258,7 +368,7 @@
                 return `<div><span class="badge badge-dark tag-cue">&#9889; ${esc(c.label)}</span>${at}${c.pause ? ` <span class="text-muted small">(pauses ${c.pause}s)</span>` : ''}</div>`
               })
               .join('')
-            const x = it.kind === 'trailer' ? ` <span class="x-btn" data-act="exclude" data-film="${pl.film.id}" data-key="${esc(it.trailerKey)}" title="Skip this trailer">&#10005;</span>` : ''
+            const x = it.kind === 'trailer' ? ` <span class="x-btn" data-act="dropt" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-key="${esc(it.trailerKey)}" title="Take this trailer out">&#10005;</span>${swap(it)}` : ''
             const rowCls = it.kind === 'feature' ? 'table-primary' : it.kind === 'trailer' ? '' : 'text-muted'
             return `<tr class="${rowCls}"><td>${i + 1}</td><td class="mono nowrap">${U.fmtTC(it.tc)}</td>
               <td>${esc(it.label)}${x}${it.note ? `<div class="small text-muted">${esc(it.note)}</div>` : ''}</td>
@@ -279,6 +389,7 @@
             <div class="table-responsive"><table class="table table-sm table-bordered bg-white mb-0">
               <thead class="thead-light"><tr><th>#</th><th>Starts at</th><th>Clip</th><th>CPL / package name</th><th>Length</th><th>Cues to add</th></tr></thead>
               <tbody>${rows}</tbody></table></div>
+            ${optHtml ? `<div class="mt-2"><select class="custom-select custom-select-sm w-auto" style="max-width:260px" data-act="addtrailer" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"><option value="">+ add a trailer…</option>${optHtml}</select></div>` : ''}
           </div></details>`
       })
       .join('')
@@ -331,6 +442,21 @@
     })
   }
   const filmOf = (id) => state.films.find((f) => f.id === id)
+  const playlistKeys = (plId) => {
+    const pl = lastPlan && lastPlan.playlists.find((p) => p.id === plId)
+    return pl ? pl.trailers.map((t) => t.key) : []
+  }
+  function setTrailerList(f, keys) {
+    f.exclude = []
+    f.trailerCount = 0
+    if (keys.length) {
+      f.trailerKeys = keys
+      f.trailerMode = 'custom'
+    } else {
+      f.trailerKeys = null
+      f.trailerMode = 'auto'
+    }
+  }
 
   document.addEventListener('click', (ev) => {
     const copyEl = ev.target.closest('[data-copy]')
@@ -345,7 +471,7 @@
     const el = ev.target.closest('[data-act]')
     if (!el) return
     const act = el.dataset.act
-    if (['feature', 'start', 'end', 'rating', 'count', 'slottime'].includes(act)) return // handled on change
+    if (['feature', 'start', 'end', 'rating', 'count', 'slottime', 'swap', 'addtrailer'].includes(act)) return // handled on change
     ev.preventDefault()
     if (act === 'save') return savePlan()
     saveMsg = ''
@@ -377,10 +503,23 @@
         }
       }
       f.datesTouched = true
-    } else if (act === 'exclude' && f) {
-      f.exclude = f.exclude.concat(el.dataset.key)
+      f.endTouched = true
+    } else if (act === 'dropt' && f) {
+      const ts = trailerSource(f)
+      if (ts.source === 'auto') f.exclude = f.exclude.concat(el.dataset.key)
+      else setTrailerList(f, playlistKeys(el.dataset.pl).filter((k) => k !== el.dataset.key))
     } else if (act === 'unexclude' && f) {
       f.exclude = []
+    } else if (act === 'freshtrailers' && f) {
+      f.trailerMode = 'auto'
+      f.trailerKeys = null
+    } else if (act === 'autotrailers' && f) {
+      f.trailerMode = 'auto'
+      f.trailerKeys = null
+      f.exclude = []
+    } else if (act === 'usehistory' && f) {
+      f.trailerMode = ''
+      f.trailerKeys = null
     }
     render()
   })
@@ -394,6 +533,8 @@
     if (act === 'feature' && f) {
       f.featureKey = el.value
       f.exclude = []
+      f.trailerKeys = null
+      f.trailerMode = ''
       f.ratingOverride = ''
       const feat = ctx.features.find((x) => x.key === el.value)
       if (feat && !f.datesTouched) {
@@ -404,13 +545,34 @@
     } else if (act === 'start' && f) {
       f.start = el.value
       f.datesTouched = true
-      if (f.end && f.end < f.start) f.end = f.start
+      // the run ends on the first Thursday after the start, unless you set the end yourself and it still fits
+      const fits = f.end && f.end >= f.start && U.daysBetween(f.start, f.end) < CFG.maxRunDays
+      if (f.start && (!f.endTouched || !fits)) {
+        f.end = PB.endForStart(f.start)
+        f.endTouched = false
+      }
     } else if (act === 'end' && f) {
       f.end = el.value
       f.datesTouched = true
+      f.endTouched = true
     } else if (act === 'rating' && f) f.ratingOverride = el.value
-    else if (act === 'count' && f) f.trailerCount = parseInt(el.value, 10) || 0
-    else if (act === 'slottime') {
+    else if (act === 'count' && f) {
+      f.trailerCount = parseInt(el.value, 10) || 0
+      if (f.trailerCount) {
+        f.trailerMode = 'auto' // asking for a number of trailers means fresh automatic picks
+        f.trailerKeys = null
+      }
+    } else if (act === 'swap' && f && el.value) {
+      setTrailerList(f, playlistKeys(el.dataset.pl).map((k) => (k === el.dataset.key ? el.value : k)))
+    } else if (act === 'addtrailer' && f && el.value) {
+      const keys = playlistKeys(el.dataset.pl)
+      const rel = (k) => (ctx.trailers.find((t) => t.key === k) || {}).releaseDate || ''
+      // keep the furthest-out-first order the playlist normally has
+      let at = keys.findIndex((k) => rel(k) < rel(el.value))
+      if (at === -1) at = keys.length
+      keys.splice(at, 0, el.value)
+      setTrailerList(f, keys)
+    } else if (act === 'slottime') {
       const s = state.slots.find((x) => x.id === el.dataset.slot)
       if (s && el.value) s.time = el.value
     } else return
@@ -419,6 +581,12 @@
 
   document.addEventListener('input', (ev) => {
     if (ev.target.id === 'noteBox') noteText = ev.target.value
+    const field = ev.target.dataset && ev.target.dataset.calc
+    if (field) {
+      state.calc[field] = ev.target.value
+      save()
+      document.getElementById('calcOut').innerHTML = calcResult() // update in place so typing is not interrupted
+    }
   })
   document.getElementById('refreshBtn').addEventListener('click', () => load(true))
 

@@ -42,12 +42,16 @@ Roles: `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, 
 
 ## Business rules (encoded in engine.js, locked in by tests)
 
-- The feature starts exactly 10:00 after the posted showtime. Playlist start = showtime + 10:00 - preshow length. Everything before the feature counts as preshow, including the Black 1min and every ad (a 2 minute marquee spot eats into the 25 to 30 minute target like anything else). Start times are whole seconds because GDC only takes whole seconds, so up to 0.5s of error is accepted and shown.
+- The feature starts exactly 10:00 after the posted showtime. Playlist start = showtime + 10:00 - preshow length. Everything before the feature counts as preshow, including the Black 1min and every ad (a 2 minute marquee spot eats into the preshow target like anything else). Start times are whole seconds because GDC only takes whole seconds, so up to 0.5s of error is accepted and shown.
 - Every Projector Flat / Scope / F-200 cue pauses the playlist 10 seconds. The pause is counted in the preshow length. A Flat film has one, an F-200 film has two.
 - Playlist order is always: Black 1min, SV early, SV late, Coke, Chevy, trailers, marquee, DeSimone PreShow, rating card, feature, Black 5sec. Cues: Show Start - Scope, Coke, Trailers, Feature, Credits (at the FFEC marker), Show End. Always Show Start - Scope, never the Flat one.
-- Trailers: same rating first, lower-rated only if there are not enough, never above, never unrated, never the film's own. Pick the soonest-releasing N (release on or after the playlist's first day) then play them furthest-out first. N is auto (4 to 5) so the preshow lands in 25 to 30 minutes. If there are not enough upcoming ones, fall back to already-released and warn.
+- Trailers: same rating first, lower-rated only if there are not enough, never above, never unrated, never the film's own. Pick the soonest-releasing N (release on or after the playlist's first day) then play them furthest-out first. N is auto (4 to 6) so the preshow lands near the 30 minute target. 25 minutes is the minimum (`preshowMinMin`, warns below it), 30 is the ideal (`preshowIdealMin`), 35 is the soft ceiling (`preshowMaxMin`) and there is deliberately NO warning for a long preshow. A 3:30 show starts the playlist at 3:10 (doors are at 3:00) and the feature at 3:40. If there are not enough upcoming ones, fall back to already-released and warn.
 - Playlist names are `SVW## Title`. SV weeks run Monday to Sunday. Week 1 is the first Monday of the calendar year, so Mon 2026-11-23 is SVW47. A playlist splits at every SV week boundary and whenever an ad changes mid-week (second period is `.5`, then `.6`). A film that opens after a mid-week switch is still the `.5` playlist.
 - Ads are picked by role, date window, rating, and format. A row with `only_for_title` beats the regular row (this is how a feature-specific SV late ad like the Godzilla one works). A row whose `except_titles` lists the film is skipped for that film only. Two equally good matches raise an "ambiguous" warning.
+- Cross promo: other films playing at the same time with the same rating or LOWER always get their trailer on this film's playlist, released or not, and the auto count never cuts them. A PG-13 film gets the PG film's trailer. The PG film never gets the PG-13 trailer.
+- Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, an all-unusable list falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. A film that was held over (same title, saved plan that ended within 7 days before the new start) defaults to that plan's trailers, read from `GET /api/recent` (staff login). That only works for plans that were saved with "Save this plan".
+- Changing a film's start date sets the end to the first Thursday after it (`endForStart()`, a Thursday start ends Wednesday so it stays inside the 7 day cap). Typing an end date yourself keeps it.
+- Manual playlist calculator (`manualTimes()`): showtime + how far into the playlist the feature starts + pauses gives the playlist start, feature start and end, show end and credits cue.
 - Theatre assignment: default screens are #1 for 3:30 and 6:30, #2 for 4:00 and 7:00. If the turnaround before a preshow is under 15 minutes, try the swapped layout. If neither reaches 15, take the better one when it is at least 5 minutes and warn. Under 5 is an error that needs a manual call.
 - Default run is the upcoming Friday (strictly after today) through the following Thursday, unless the film has a later open date in the sheet. `defaultDates()` in the engine.
 - A film can run at most 7 days (new bookings are not known further out). A week can still have one film through Tuesday and a new one opening Wednesday.
@@ -79,7 +83,8 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 | Default showtimes | `DEFAULT_SLOTS` in `engine.js` |
 | Screen names or IPs | `DEFAULT_CFG.screens` in `engine.js` |
 | Turnaround, lead time, preshow target, pause length, 7-day cap | `DEFAULT_CFG` in `engine.js` |
-| Trailer picking | `pickTrailers()` and `buildSegmentPlaylist()` |
+| Trailer picking, cross promo, hand-picked lists | `pickTrailers()`, `eligibleTrailers()` and `buildSegmentPlaylist()` |
+| Default end date, manual calculator | `endForStart()`, `manualTimes()` |
 | Add or move a cue or clip | `assemble()` |
 | Ad choice or tie-breaks | `findAd()` |
 | Which films default to which showtimes | `defaultFilmSlots()` |

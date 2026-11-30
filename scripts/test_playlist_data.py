@@ -187,9 +187,10 @@ class StreamAds(unittest.TestCase):
             del FILMS["GODZILLAZERO"]
         self.assertTrue(all(r["notes"] == "" for r in only(rows, role="SV_LATE", only_for_title="Godzilla Zero")))
 
-    def test_next_week_sv_alert_waits_until_four_days_before(self):
+    def test_next_week_sv_alert_waits_until_three_days_before(self):
         self.assertFalse(any("SV ads" in a for a in build()[1]))
-        _, alerts = build(when=date(2026, 11, 26))
+        self.assertFalse(any("SV ads" in a for a in build(when=date(2026, 11, 26))[1]))      # Thursday, the pairs usually land overnight
+        _, alerts = build(when=date(2026, 11, 27))
         msg = next(a for a in alerts if "SV ads" in a)
         self.assertIn("11/30", msg)
         self.assertIn("early PG-13", msg)
@@ -201,7 +202,7 @@ class StreamAds(unittest.TestCase):
                 for pos in ("early", "late"):
                     inst["Fb-SV %s-%s 20261130" % (pos, rating)] = {"hosts": {"Projector 1"}, "kind": "Advertisement", "cpls": {pos + rating},
                                                                    "dur": {"Projector 1": 300.0}, "ffec": {}}
-        _, alerts = build(m, when=date(2026, 11, 26))
+        _, alerts = build(m, when=date(2026, 11, 27))
         self.assertFalse(any("SV ads" in a for a in alerts), alerts)
 
 

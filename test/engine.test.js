@@ -291,3 +291,140 @@ test('default run is the upcoming Friday through Thursday (7 days)', () => {
   // a film with a known future open date uses it
   assert.strictEqual(PB.defaultDates({ openDate: '2026-12-11' }, '2026-11-23').start, '2026-12-11')
 })
+
+/* ---------------------------------------------------------------- Nov 30 notes */
+
+// synth() plus a PG film and a PG-13 trailer for Mid Movie, so cross promotion can be checked by hand
+function withKid() {
+  const r = synth()
+  r.push(row({ role: 'FEATURE', format: 'SCOPE', title: 'Kid Movie', rating: 'PG', release_date: '2026-11-13', cpl_name: 'KID_FTR', runtime_sec: 5400, ffec_sec: 5000 }))
+  for (const [fmt, c] of [['SCOPE', 'S'], ['FLAT', 'F']]) {
+    r.push(row({ role: 'TRAILER', format: fmt, title: 'Kid Movie', version: 'TLR-1', rating: 'PG', release_date: '2026-11-13', cpl_name: `KID_${c}`, runtime_sec: 120 }))
+    r.push(row({ role: 'TRAILER', format: fmt, title: 'Mid Movie', version: 'TLR-1', rating: 'PG-13', release_date: '2026-11-13', cpl_name: `MIDT_${c}`, runtime_sec: 120 }))
+    r.push(row({ role: 'TRAILER', format: fmt, title: 'Long Epic', version: 'TLR-1', rating: 'PG-13', release_date: '2026-11-13', cpl_name: `LONGT_${c}`, runtime_sec: 120 }))
+    r.push(row({ role: 'RATING_CARD', format: fmt, rating: 'PG', cpl_name: 'CARDPG_' + c, runtime_sec: 6 }))
+  }
+  for (const [a, b, n] of [['2026-11-23', '2026-11-29', 47], ['2026-11-30', '2026-12-06', 48]]) {
+    r.push(row({ role: 'SV_EARLY', format: 'SCOPE', rating: 'PG', start_date: a, end_date: b, cpl_name: 'SVEPG_' + n, runtime_sec: 420 }))
+    r.push(row({ role: 'SV_LATE', format: 'SCOPE', rating: 'PG', start_date: a, end_date: b, cpl_name: 'SVLPG_' + n, runtime_sec: 300 }))
+  }
+  return r
+}
+const titlesOf = (plan, filmId) => plan.playlists.find((p) => p.film.id === filmId).trailers.map((t) => t.title)
+
+test('a PG-13 film gets the trailer of the PG film playing with it, even though that trailer is already released', () => {
+  const ctx = PB.loadData(withKid())
+  const plan = PB.buildPlan(ctx, {
+    films: [
+      { id: 'big', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1', 'S3'] },
+      { id: 'kid', featureKey: 'KID_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S2', 'S4'] },
+    ],
+  })
+  const big = titlesOf(plan, 'big')
+  assert.ok(big.includes('Kid Movie'), 'PG trailer is on the PG-13 playlist: ' + big)
+  const promo = plan.playlists.find((p) => p.film.id === 'big').trailers.find((t) => t.title === 'Kid Movie')
+  assert.equal(promo.promo, true)
+  assert.equal(promo.backfill, false, 'not reported as an already-released fallback')
+  assert.ok(!plan.flags.some((f) => /already-released/.test(f.text) && /Long Epic/.test(f.text)))
+  // never the other way around: the PG-13 trailers do not go on the PG film
+  const kid = titlesOf(plan, 'kid')
+  assert.ok(!kid.some((t) => t === 'Mid Movie' || t === 'Long Epic'), 'no PG-13 trailer on the PG film: ' + kid)
+})
+
+test('two films with the same rating promote each other, and a film that is not playing at the same time does not', () => {
+  const ctx = PB.loadData(withKid())
+  const same = PB.buildPlan(ctx, {
+    films: [
+      { id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] },
+      { id: 'b', featureKey: 'MID_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S2'] },
+    ],
+  })
+  assert.ok(titlesOf(same, 'a').includes('Mid Movie'))
+  assert.ok(titlesOf(same, 'b').includes('Long Epic'))
+  // Mid Movie runs a week after Long Epic ended, so there is nothing to cross promote
+  const apart = PB.buildPlan(ctx, {
+    films: [
+      { id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] },
+      { id: 'b', featureKey: 'MID_FTR', start: '2026-11-27', end: '2026-12-03', slots: ['S2'] },
+    ],
+  })
+  assert.ok(!titlesOf(apart, 'a').includes('Mid Movie'))
+})
+
+test('the 30 minute target: aims for 30:00, a longer preshow is never warned about, a short one is', () => {
+  const ctx = PB.loadData(synth())
+  // base is 938s and every trailer adds 150s, so 5 trailers = 28:08 and 6 = 30:38. 30:38 is closer to 30:00
+  const plan = PB.buildPlan(ctx, { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] })
+  assert.equal(plan.playlists[0].trailers.length, 6)
+  assert.equal(plan.schedule[0].preshowSec, 1838)
+  assert.ok(!plan.flags.some((f) => /Preshow is/.test(f.text)), JSON.stringify(plan.flags))
+  // squeeze the window so 30:38 is over the soft ceiling anyway: still no warning about being long
+  const long = PB.buildPlan(ctx, { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'], trailerCount: 6 }] }, { preshowMinMin: 20, preshowIdealMin: 22, preshowMaxMin: 25 })
+  assert.equal(long.schedule[0].preshowSec, 1838)
+  assert.ok(!long.flags.some((f) => /Preshow is/.test(f.text)), 'no long preshow warning')
+  // 2 trailers = 938 + 300 = 20:38, under the 25 minute minimum
+  const short = PB.buildPlan(ctx, { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'], trailerCount: 2 }] })
+  assert.ok(short.flags.some((f) => /shorter than your 25 min minimum/.test(f.text)))
+})
+
+test('hand-picked trailers replace the automatic pick, keep your order, and survive a longer run', () => {
+  const ctx = PB.loadData(synth())
+  const picks = ['trailertf', 'trailerta', 'trailertc']
+  const plan = PB.buildPlan(ctx, {
+    films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-12-03', slots: ['S1'], trailerKeys: picks }],
+  })
+  assert.deepEqual(plan.playlists.map((p) => p.trailers.map((t) => t.key)), [picks, picks], 'both SV weeks use the same list')
+  assert.ok(plan.playlists[0].trailers.every((t) => t.picked))
+  assert.ok(plan.schedule.every((e) => e.verify.ok))
+  // a pick that is gone from the sheet is dropped with a warning, the rest still play
+  const gone = PB.buildPlan(ctx, {
+    films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-11-29', slots: ['S1'], trailerKeys: ['trailerta', 'nosuchtrailer'] }],
+  })
+  assert.deepEqual(gone.playlists[0].trailers.map((t) => t.key), ['trailerta'])
+  assert.ok(gone.flags.some((f) => /not on the sheet anymore/.test(f.text)))
+  // nothing usable left means the automatic pick takes over
+  const none = PB.buildPlan(ctx, {
+    films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-11-29', slots: ['S1'], trailerKeys: ['nosuchtrailer'] }],
+  })
+  assert.ok(none.playlists[0].trailers.length >= 4)
+  assert.ok(none.flags.some((f) => /None of the hand-picked/.test(f.text)))
+})
+
+test('eligibleTrailers lists what can be swapped in (same rating or lower, right format, never the film itself)', () => {
+  const ctx = PB.loadData(withKid())
+  const pg = PB.eligibleTrailers(ctx, { title: 'Kid Movie', rank: PB.util.rank('PG'), framing: 'SCOPE' }).map((t) => t.title)
+  assert.deepEqual(pg, [])
+  const big = PB.eligibleTrailers(ctx, { title: 'Long Epic', rank: PB.util.rank('PG-13'), framing: 'FLAT' }).map((t) => t.title)
+  assert.ok(big.includes('Kid Movie') && big.includes('Mid Movie') && !big.includes('Long Epic'))
+})
+
+test('summarize() keeps the trailer keys so a later run can remember them', () => {
+  const ctx = PB.loadData(synth())
+  const plan = PB.buildPlan(ctx, { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'], trailerCount: 4 }] })
+  const sum = PB.summarize(plan)
+  const keys = sum.playlists[0].items.filter((i) => i.kind === 'trailer').map((i) => i.trailerKey)
+  assert.equal(keys.length, 4)
+  assert.ok(keys.every((k) => /^trailer/.test(k)))
+  assert.equal(sum.playlists[0].filmId, 'a')
+})
+
+test('changing a start date ends the run on the first Thursday after it, never past 7 days', () => {
+  assert.equal(PB.endForStart('2026-12-04'), '2026-12-10', 'Friday start ends next Thursday')
+  assert.equal(PB.endForStart('2026-12-07'), '2026-12-10', 'Monday start ends that Thursday')
+  assert.equal(PB.endForStart('2026-12-09'), '2026-12-10', 'Wednesday start ends the next day')
+  assert.equal(PB.endForStart('2026-12-03'), '2026-12-09', 'Thursday start would be 8 days, so it stops at the 7 day cap')
+})
+
+test('manual helper: feature 28:34 into the playlist and a 3:30 show', () => {
+  // 3:30 PM show => feature at 3:40:00 PM. 28:34 = 1714s of playlist before it, scope so no pause
+  const m = PB.manualTimes(null, { showSec: 15 * 3600 + 1800, featureTC: 1714, pauses: PB.pausesFor('SCOPE'), runtime: 6000, ffec: 5700 })
+  assert.equal(m.startClock, '15:11:26')
+  assert.equal(U.fmtClock(m.featureStartSec), '15:40:00')
+  assert.equal(U.fmtClock(m.featureEndSec), '17:20:00')
+  assert.equal(U.fmtClock(m.endSec), '17:20:05')
+  assert.equal(U.fmtClock(m.creditsSec), '17:15:00')
+  // a flat film has one 10s pause before the feature, so the playlist has to start 10s earlier
+  const flat = PB.manualTimes(null, { showSec: 15 * 3600 + 1800, featureTC: 1714, pauses: PB.pausesFor('FLAT'), runtime: 6000, ffec: null })
+  assert.equal(flat.startClock, '15:11:16')
+  assert.equal(PB.pausesFor('F200'), 2)
+})

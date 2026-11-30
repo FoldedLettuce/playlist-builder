@@ -3,6 +3,7 @@
  * - Serves the static UI in /public
  * - GET  /api/rows   rows of the "Playlist Data" tab (Google service account, creds never reach the browser)
  * - POST /api/plans  save a plan snapshot to the permanent history database
+ * - GET  /api/recent  trailers of recently saved playlists (the builder reuses them when a film is held over)
  * - <adminPath>      hidden admin page (own password) to browse saved plans, export, and read the roadmap
  *
  * Everything you need to edit is in the CONFIG block below.
@@ -211,6 +212,43 @@ app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Could not save. Check the server log.' })
+  }
+})
+
+/* ------------------------------------------------ recent playlists (builder) */
+// Only what the builder needs to remember a held over film: title, run dates, and the trailers it had.
+// Read-only and behind the staff login like everything else.
+app.get('/api/recent', (req, res) => {
+  try {
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || '')) ? String(req.query.today) : new Date().toISOString().slice(0, 10)
+    const rows = db.prepare("SELECT id, saved_at, plan_json FROM plans WHERE saved_at >= date(?, '-90 days') ORDER BY id DESC LIMIT 60").all(today)
+    const playlists = []
+    for (const r of rows) {
+      let plan
+      try {
+        plan = JSON.parse(r.plan_json)
+      } catch (e) {
+        continue
+      }
+      for (const pl of plan.playlists || []) {
+        if (!pl.title || !pl.start || !pl.end) continue
+        playlists.push({
+          planId: r.id,
+          savedAt: r.saved_at,
+          title: str(pl.title, 200),
+          name: str(pl.name, 300),
+          start: str(pl.start, 10),
+          end: str(pl.end, 10),
+          trailers: (pl.items || [])
+            .filter((it) => it.kind === 'trailer' && it.cpl)
+            .map((it) => ({ key: str(it.trailerKey, 200), cpl: str(it.cpl, 300), label: str(it.label, 200) })),
+        })
+      }
+    }
+    res.json({ today, playlists })
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({ error: 'Could not read the history. Check the server log.' })
   }
 })
 

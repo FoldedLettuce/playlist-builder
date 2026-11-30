@@ -140,5 +140,83 @@ class SpecialAdEmail(unittest.TestCase):
         self.assertEqual(ta.classify_message("a@cinemaproductionsinc.com", "Geico MARQUEE Campaign"), "campaign")
 
 
+
+class AdDownloadAndCleanup(unittest.TestCase):
+    """Downloads are faked with a local file, nothing touches the network."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (ta.ADS_TARGET_ROOT, ta.ADS_ARCHIVE_ROOT, ta._open_url)
+        ta.ADS_TARGET_ROOT = os.path.join(self.tmp, "ads")
+        ta.ADS_ARCHIVE_ROOT = os.path.join(self.tmp, "archive")
+
+    def tearDown(self):
+        import shutil
+        ta.ADS_TARGET_ROOT, ta.ADS_ARCHIVE_ROOT, ta._open_url = self.saved
+        ta.TODAY_OVERRIDE = None
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def fake(self, data, ctype="application/zip", name="Geico_flat.zip"):
+        import io
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Type": ctype, "Content-Disposition": 'attachment; filename="%s"' % name}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        ta._open_url = lambda req, timeout=60: Resp(data)
+
+    def zip_bytes(self):
+        import io
+        import zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("Geico_flat/CPL_a.xml", "<x/>")
+        return b.getvalue()
+
+    def test_a_zip_is_unpacked_into_the_ads_folder(self):
+        self.fake(self.zip_bytes())
+        folder, _ = ta.download_ad("https://www.dropbox.com/scl/fo/aaa/BBB?rlkey=k&dl=1")
+        self.assertTrue(os.path.isdir(folder))
+        self.assertEqual(os.path.basename(folder), "Geico_flat")
+
+    def test_a_web_page_instead_of_a_zip_says_so(self):
+        self.fake(b"<html>sign in</html>", "text/html")
+        with self.assertRaises(RuntimeError) as cm:
+            ta.download_ad("https://www.dropbox.com/scl/fo/aaa/BBB?rlkey=k&dl=1")
+        self.assertIn("instead of a ZIP", str(cm.exception))
+        self.assertFalse(os.path.isdir(os.path.join(ta.ADS_TARGET_ROOT, "Geico_flat")))
+
+    def test_weekly_folder_is_archived_exactly_seven_days_after_its_date(self):
+        from datetime import date
+        old = os.path.join(ta.ADS_TARGET_ROOT, "sv_20261123_pg_early_chicago")
+        new = os.path.join(ta.ADS_TARGET_ROOT, "sv_20261130_pg_early_chicago")
+        os.makedirs(old)
+        os.makedirs(new)
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        S = ta.new_state()
+        lines = ta.ads_housekeeping(S)
+        self.assertTrue(any("sv_20261123" in l for l in lines), lines)
+        self.assertFalse(os.path.isdir(old))
+        self.assertTrue(os.path.isdir(new))
+
+    def test_ingest_list_skips_ads_that_are_over(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        for name in ("sv_20261123_pg_early_chicago", "sv_20261130_pg_early_chicago", "geico_special"):
+            os.makedirs(os.path.join(ta.ADS_TARGET_ROOT, name))
+        S = ta.new_state()
+        for i, (name, end) in enumerate((("sv_20261123_pg_early_chicago", ""), ("sv_20261130_pg_early_chicago", ""), ("geico_special", "2026-11-28"))):
+            S["ads"]["u%d" % i] = {"status": "done", "folder": os.path.join(ta.ADS_TARGET_ROOT, name), "subj": name, "end": end,
+                                   "cpls": [{"id": "id%d" % i, "title": "t"}]}
+        out = ta.ads_to_ingest(S, {"inst": {"Projector 1": {"cpls": []}}})
+        self.assertEqual(len(out), 1)
+        self.assertIn("sv_20261130", out[0])
+
+
 if __name__ == "__main__":
     unittest.main()

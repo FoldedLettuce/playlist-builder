@@ -189,3 +189,34 @@ test('in-use trailers: off without a token, token protected, only running or sch
     throw new Error('server did not start')
   }
 })
+
+test('recent playlists: returns the saved trailers so a held over film can reuse them, behind the staff login', async () => {
+  const s = boot(3612, { ALLOW_SAMPLE_SAVE: '1', APP_USER: 'u', APP_PASS: 'p' })
+  const B = 'http://localhost:3612'
+  const staff = { Authorization: 'Basic ' + Buffer.from('u:p').toString('base64') }
+  try {
+    await wait(3612).catch(() => {})
+    for (let i = 0; i < 50; i++) {
+      try {
+        await fetch(B + '/healthz')
+        break
+      } catch (e) {
+        await new Promise((r) => setTimeout(r, 100))
+      }
+    }
+    assert.equal((await fetch(B + '/api/recent')).status, 401, 'needs the staff login')
+    const empty = await (await fetch(B + '/api/recent?today=2026-11-30', { headers: staff })).json()
+    assert.deepEqual(empty.playlists, [])
+    assert.equal((await post(B + '/api/plans', makePayload(), staff)).status, 200)
+    const got = await (await fetch(B + '/api/recent?today=2026-11-30', { headers: staff })).json()
+    assert.ok(got.playlists.length >= 1)
+    const p = got.playlists[0]
+    assert.equal(p.title, 'Hexed')
+    assert.ok(p.start && p.end && p.planId)
+    assert.ok(p.trailers.length >= 4 && p.trailers.every((t) => t.cpl && t.key), JSON.stringify(p.trailers))
+    const old = await (await fetch(B + '/api/recent?today=2027-06-30', { headers: staff })).json()
+    assert.deepEqual(old.playlists, [], 'plans older than 90 days are not offered')
+  } finally {
+    s.kill()
+  }
+})
