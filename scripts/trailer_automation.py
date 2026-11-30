@@ -825,6 +825,8 @@ def classify_message(frm, subj):
     f, s = (frm or "").lower(), (subj or "").lower()
     if "deluxeone.com" in f and "ready for ingestion from deluxe e-delivery" in s:
         return "drop"
+    if "digital.keys@bydeluxe.com" in f:
+        return "kdm"                                      # Deluxe key emails: zip of .kdm.xml files, no "KDM" in the subject
     if "kdm" in s and "ready for ingestion" not in s:
         return "kdm"
     if "trailmix" in s and "ready for ingestion" not in s:
@@ -2806,11 +2808,35 @@ def _end_of_run(S, plan, specials, majors, minors, started, dry):
             discord_log(text)
 
 
+def script_version():
+    """Short fingerprint of this very file (first 8 of its sha256), so a new copy from the launcher is easy to spot."""
+    try:
+        with open(os.path.abspath(__file__), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:8]
+    except OSError:
+        return "unknown"
+
+
+def announce_version(S, dry=False):
+    """Says so in the log channel the first run after the script changed (self-update), and once on the very first run."""
+    ver = script_version()
+    old = S.get("script_ver")
+    if old == ver:
+        return
+    log("Script version %s (was %s)" % (ver, old or "none"))
+    if dry:
+        return
+    msg = ("Script updated: now running version `%s` (was `%s`)" % (ver, old)) if old else ("Script running: version `%s`" % ver)
+    discord_log(msg)
+    S["script_ver"] = ver
+
+
 def run_cycle(dry=False):
     S = load_state()
     problems = []
     RUN.clear()
     del RUN_LINES[:]
+    announce_version(S, dry)
     started = time.time()
     try:
         # ---- rules from the sheet (falls back to the last copy we saw) ----

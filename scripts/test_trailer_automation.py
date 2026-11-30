@@ -276,6 +276,44 @@ class KdmsAndLogs(unittest.TestCase):
     def test_subject_with_kdm_is_classified(self):
         self.assertEqual(ta.classify_message("anyone@example.com", "KDM for Hexed"), "kdm")
 
+    def test_deluxe_key_email_is_classified_by_sender_and_saved_from_its_zip(self):
+        import io
+        import zipfile
+        from datetime import date
+        from email.message import EmailMessage
+        self.assertEqual(ta.classify_message("Deluxe Keys <digital.keys@bydeluxe.com>",
+                                             "1000000 | SOME THEATRE 2 - 1 Title: Hexed"), "kdm")
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            for srv in ("GDCS-B00001", "GDCS-B00002"):
+                z.writestr("1000_%s_Hexed_FTR_OV_2611260001_2612040200.kdm.xml" % srv, self.KDM.replace(b"SR1000-12345", srv.encode()))
+            z.writestr("notes.txt", b"hi")
+        m = EmailMessage()
+        m["From"], m["Subject"], m["Date"] = "Deluxe Keys <digital.keys@bydeluxe.com>", "1000000 | SOME THEATRE 2 - 1 Title: Hexed", "Mon, 30 Nov 2026 12:00:00 -0600"
+        m.set_content("keys")
+        m.add_attachment(b.getvalue(), maintype="application", subtype="zip")           # no filename in the disposition, like the real ones
+        m.get_payload()[1].set_param("name", "Keys_1000000_SOME_THEATRE_2.zip")
+        S, rep = ta.new_state(), []
+        ta.apply_message(S, m, "kdm", rep)
+        self.assertEqual(len(os.listdir(ta.KDM_DIR)), 2, rep)
+
+    def test_version_is_announced_once_per_change(self):
+        sent = []
+        keep = ta.discord_log
+        ta.discord_log = lambda t: sent.append(t) or True
+        try:
+            S = ta.new_state()
+            ta.announce_version(S)
+            ta.announce_version(S)
+            self.assertEqual(len(sent), 1)
+            S["script_ver"] = "oldoldol"
+            ta.announce_version(S)
+            self.assertEqual(len(sent), 2)
+            self.assertIn("oldoldol", sent[1])
+        finally:
+            ta.discord_log = keep
+
     def test_run_detail_only_when_something_notable(self):
         self.assertEqual(ta.run_detail(["12:00:00 Gmail: 0 new messages looked at", "12:00:01 Sheet already up to date"]), "")
         out = ta.run_detail(["2026-11-30 12:00:00 Ad download failed (try 1/3): Geico - HTTP 403 from www.dropbox.com (Forbidden)"])
