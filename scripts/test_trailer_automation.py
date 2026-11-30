@@ -218,5 +218,81 @@ class AdDownloadAndCleanup(unittest.TestCase):
         self.assertIn("sv_20261130", out[0])
 
 
+class KdmsAndLogs(unittest.TestCase):
+    KDM = (b'<?xml version="1.0"?><DCinemaSecurityMessage xmlns="http://www.smpte-ra.org/schemas/430-3/2006/ETM">'
+           b'<AuthenticatedPublic><ContentTitleText>Hexed_FTR</ContentTitleText><KDMRequiredExtensions><Recipient>'
+           b'<X509SubjectName>CN=SR1000-12345,O=GDC</X509SubjectName></Recipient>'
+           b'<ContentKeysNotValidBefore>2026-12-04T00:00:00-06:00</ContentKeysNotValidBefore>'
+           b'<ContentKeysNotValidAfter>2026-12-10T23:59:00-06:00</ContentKeysNotValidAfter></KDMRequiredExtensions>'
+           b'</AuthenticatedPublic></DCinemaSecurityMessage>')
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        self.saved = (ta.KDM_DIR, ta.ADS_TARGET_ROOT, ta.ADS_ARCHIVE_ROOT)
+        ta.KDM_DIR = os.path.join(self.tmp, "Content", "Keys")
+        ta.ADS_TARGET_ROOT = os.path.join(self.tmp, "Content")
+        ta.ADS_ARCHIVE_ROOT = os.path.join(self.tmp, "archive")
+
+    def tearDown(self):
+        import shutil
+        ta.KDM_DIR, ta.ADS_TARGET_ROOT, ta.ADS_ARCHIVE_ROOT = self.saved
+        ta.TODAY_OVERRIDE = None
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def mail(self, files):
+        from email.message import EmailMessage
+        m = EmailMessage()
+        m["From"], m["Subject"], m["Date"] = "keys@example.com", "KDMs for Hexed", "Mon, 30 Nov 2026 12:00:00 -0600"
+        m.set_content("keys attached")
+        for name, data in files:
+            m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+        return m
+
+    def test_loose_and_zipped_kdms_are_saved_and_other_xml_is_not(self):
+        import io
+        import zipfile
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("inner/KDM_Hexed_P2.xml", self.KDM)
+        S, rep = ta.new_state(), []
+        ta.apply_message(S, self.mail([("KDM_Hexed_P1.xml", self.KDM), ("cert.xml", b"<x/>"), ("more.zip", b.getvalue())]), "kdm", rep)
+        self.assertEqual(sorted(os.listdir(ta.KDM_DIR)), ["KDM_Hexed_P1.xml", "KDM_Hexed_P2.xml"])
+        self.assertIn("Hexed_FTR", rep[0])
+        self.assertIn("2026-12-10", rep[0])
+        self.assertIn("SR1000-12345", rep[0])
+        ta.apply_message(S, self.mail([("KDM_Hexed_P1.xml", self.KDM)]), "kdm", rep)      # the same email again
+        self.assertEqual(len(os.listdir(ta.KDM_DIR)), 2)
+
+    def test_an_old_kdm_email_is_ignored(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 12, 30)
+        S, rep = ta.new_state(), []
+        ta.apply_message(S, self.mail([("KDM_Hexed_P1.xml", self.KDM)]), "kdm", rep)
+        self.assertFalse(os.path.isdir(ta.KDM_DIR))
+
+    def test_subject_with_kdm_is_classified(self):
+        self.assertEqual(ta.classify_message("anyone@example.com", "KDM for Hexed"), "kdm")
+
+    def test_run_detail_only_when_something_notable(self):
+        self.assertEqual(ta.run_detail(["12:00:00 Gmail: 0 new messages looked at", "12:00:01 Sheet already up to date"]), "")
+        out = ta.run_detail(["2026-11-30 12:00:00 Ad download failed (try 1/3): Geico - HTTP 403 from www.dropbox.com (Forbidden)"])
+        self.assertIn("HTTP 403", out)
+        self.assertTrue(out.startswith("**Run details**"))
+
+    def test_cleanup_reruns_once_after_this_update_even_if_it_ran_today(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        old = os.path.join(ta.ADS_TARGET_ROOT, "sv_20261123_g_Chicago_stuff")        # does not end in _chicago
+        os.makedirs(old)
+        S = ta.new_state()
+        S["ads_cleanup_day"] = "2026-11-30"                                          # what the old script wrote this morning
+        lines = ta.ads_housekeeping(S)
+        self.assertTrue(any("archived weekly ad sv_20261123" in l for l in lines), lines)
+        self.assertEqual(ta.ads_housekeeping(S), [])                                  # and only once
+
+
 if __name__ == "__main__":
     unittest.main()

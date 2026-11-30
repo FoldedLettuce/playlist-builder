@@ -16,7 +16,8 @@ What it does, every POLL_MINUTES (default 15):
      errors, finished ad downloads and a healthcheck. Uptime Kuma gets a heartbeat every cycle (down on a major problem).
 
 It NEVER uploads, renames, deletes or ingests anything on the servers. Ingest and delete stay manual in the GDC UI.
-KDM auto-delivery is not part of this script (it stays disabled in projector_automation.py).
+KDMs are only SAVED, into a Keys folder on the PC (KDM_DIR) so you can FTP in and grab them. They are never uploaded to the servers.
+The run log goes to the LOG Discord channel too (a line every run, plus the full log lines of any run that did or hit something notable).
 
 Usage
   python trailer_automation.py              ONE run, then exit. Point Task Scheduler at this, every 15 minutes
@@ -91,6 +92,7 @@ SV_PAIR_ALERT_DAYS = 3             # alert when next week's SV ads are not on th
 DISCORD_WEBHOOK = ""               # MAIN channel. Only things that need you: downloads, deletes, review, special ads, MAJOR errors
 LOG_WEBHOOK = ""                   # LOG channel (mute it). Minor errors, finished ad downloads, and a healthcheck post
 LOG_EACH_RUN = True                # one short line to the LOG channel after every run (what it saw and did)
+LOG_DETAIL = True                  # when a run did or hit something notable (an error, a download, cleanup, a key), also post that run's full log lines to the LOG channel
 HEALTHCHECK_HOURS = 6              # only used when LOG_EACH_RUN is False: how often the log channel gets a summary
 DAILY_DIGEST = True                # main channel: at most ONE "still waiting on you" summary a day...
 DIGEST_HOUR = 8                    # ...sent by the first run at or after this hour, and only if something is waiting
@@ -120,6 +122,11 @@ ADS_HBR_FALLBACK_DAYS = 30         # an HBR ad whose email had no end date is ar
 CIELO_SSL_VERIFY = True            # leave True. Only set False if --check still says the Cielo certificate fails (see notes)
 ADS_DROP_DIR = ""                  # blank = DATA_DIR/email_drop . Save a special ad information email here as a .eml file (or forward-save it) and the next run reads it exactly like an inbox email
 ADS_MAX_TRIES = 3                  # failed downloads are retried every cycle, then you get one Discord alert
+
+# --- KDMs (keys). Only saved to a folder so you can FTP in and grab them. Nothing is uploaded to the servers. ---
+KDM_ENABLED = True
+KDM_DIR = ""                       # blank = a "Keys" folder inside ADS_TARGET_ROOT
+KDM_LOOKBACK_DAYS = 14             # only emails newer than this are saved (the first run also looks back this far once)
 
 # --- Timing ---
 POLL_MINUTES = 15
@@ -221,8 +228,13 @@ def today():
 
 
 # ----------------------------------------------------------------------------------------- logging
+RUN_LINES = []                     # every log line of the run in progress, so the notable ones can go to Discord
+
+
 def log(msg):
     line = "%s %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
+    if len(RUN_LINES) < 400:
+        RUN_LINES.append(line)
     try:
         print(line, flush=True)
     except Exception:
@@ -813,6 +825,8 @@ def classify_message(frm, subj):
     f, s = (frm or "").lower(), (subj or "").lower()
     if "deluxeone.com" in f and "ready for ingestion from deluxe e-delivery" in s:
         return "drop"
+    if "kdm" in s and "ready for ingestion" not in s:
+        return "kdm"
     if "trailmix" in s and "ready for ingestion" not in s:
         return "bulletin?"
     if "cielocinema.com" in f and "ready for download" in s:
@@ -992,6 +1006,9 @@ def apply_message(S, msg, kind, report):
             apply_campaign(S, c, subj, _msg_date(msg), report)
         else:
             report.append("campaign email has no asset ids: %s" % subj[:60])
+    elif kind == "kdm":
+        if KDM_ENABLED and _msg_date(msg) >= today() - timedelta(days=KDM_LOOKBACK_DAYS):
+            save_kdms(S, msg, report)
     elif kind == "bulletin?":
         for part in msg.walk():
             fn = part.get_filename() or ""
@@ -1001,6 +1018,18 @@ def apply_message(S, msg, kind, report):
                     r = ingest_bulletin_pdf(S, data, fn)
                     if r:
                         report.append("bulletin " + r)
+
+
+def _kind_of(M, uid):
+    """What kind of email is this one? (headers first, then a look at the attachment names for KDMs)"""
+    typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+    hdr = email.message_from_bytes(d[0][1], policy=policy.default) if d and d[0] else None
+    kind = classify_message(str(hdr["from"]), str(hdr["subject"])) if hdr else None
+    if kind is None and KDM_ENABLED:
+        typ, d = M.uid("FETCH", str(uid), "(BODYSTRUCTURE)")
+        if re.search(rb"kdm", b" ".join(x if isinstance(x, bytes) else b"" for x in (d or [])), re.I):
+            kind = "kdm"
+    return kind
 
 
 def imap_ingest(S):
@@ -1028,9 +1057,7 @@ def imap_ingest(S):
         uids = sorted(int(x) for x in (data[0] or b"").split() if int(x) > st["last_uid"])
         for uid in uids:
             try:
-                typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
-                hdr = email.message_from_bytes(d[0][1], policy=policy.default) if d and d[0] else None
-                kind = classify_message(str(hdr["from"]), str(hdr["subject"])) if hdr else None
+                kind = _kind_of(M, uid)
                 if kind:
                     typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[])")
                     msg = email.message_from_bytes(d[0][1], policy=policy.default)
@@ -1040,6 +1067,19 @@ def imap_ingest(S):
                 report.append("ERROR on message %d: %s" % (uid, e))
             st["last_uid"] = max(st["last_uid"], uid)
         log("Gmail: %d new messages looked at" % len(uids))
+        if KDM_ENABLED and not S.get("kdm_backfilled"):
+            try:
+                since = (today() - timedelta(days=KDM_LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+                typ, data = M.uid("SEARCH", None, "SINCE", since)
+                for uid in sorted(int(x) for x in (data[0] or b"").split()):
+                    if uid in uids:
+                        continue                    # the loop above already handled it
+                    if _kind_of(M, uid) == "kdm":
+                        typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[])")
+                        apply_message(S, email.message_from_bytes(d[0][1], policy=policy.default), "kdm", report)
+                S["kdm_backfilled"] = True
+            except Exception as e:
+                log("Gmail: KDM look back failed (%s), will try again next run" % e)
         scan_email_drop(S, report)
     finally:
         try:
@@ -1047,6 +1087,74 @@ def imap_ingest(S):
         except Exception:
             pass
     return report
+
+
+# ===================================================================================================
+#  KDMs (saved into a folder, never sent anywhere)
+# ===================================================================================================
+def kdm_dir():
+    return KDM_DIR or os.path.join(ADS_TARGET_ROOT, "Keys")
+
+
+def _kdm_info(data):
+    """(title, valid_from, valid_to, recipient) from a KDM, or None when the bytes are not a KDM."""
+    try:
+        root = ET.fromstring(data)
+    except Exception:
+        return None
+    if root.tag.split("}")[-1] != "DCinemaSecurityMessage":
+        return None
+    got = {}
+    for el in root.iter():
+        name = el.tag.split("}")[-1]
+        if name in ("ContentTitleText", "ContentKeysNotValidBefore", "ContentKeysNotValidAfter", "X509SubjectName") and name not in got:
+            got[name] = (el.text or "").strip()
+    cn = re.search(r"CN=([^,]+)", got.get("X509SubjectName", ""))
+    return (got.get("ContentTitleText", ""), got.get("ContentKeysNotValidBefore", "")[:10], got.get("ContentKeysNotValidAfter", "")[:10],
+            cn.group(1) if cn else "")
+
+
+def save_kdms(S, msg, report):
+    """Every KDM attached to the email (loose .xml files or inside a .zip) goes into the Keys folder as it came."""
+    import zipfile
+    import io
+    blobs = []
+    for part in msg.walk():
+        fn = os.path.basename((part.get_filename() or "").replace("\\", "/"))
+        if not fn:
+            continue
+        data = part.get_payload(decode=True)
+        if not data:
+            continue
+        low = fn.lower()
+        if low.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as z:
+                    for n in z.namelist():
+                        if n.lower().endswith(".xml") and not n.endswith("/"):
+                            blobs.append((os.path.basename(n), z.read(n)))
+            except zipfile.BadZipFile:
+                report.append("ERROR KDM zip %s is not a valid ZIP" % fn)
+        elif low.endswith(".xml"):
+            blobs.append((fn, data))
+    out = kdm_dir()
+    for fn, data in blobs:
+        info = _kdm_info(data)
+        if not info:
+            continue                                  # an xml that is not a KDM (a CPL, a certificate ...)
+        os.makedirs(out, exist_ok=True)
+        dest = os.path.join(out, re.sub(r"[^A-Za-z0-9._() -]+", "_", fn))
+        if os.path.exists(dest):
+            with open(dest, "rb") as fh:
+                if fh.read() == data:
+                    continue                          # already saved
+            root_, ext = os.path.splitext(dest)
+            dest = "%s_%s%s" % (root_, datetime.now().strftime("%H%M%S"), ext)
+        with open(dest, "wb") as fh:
+            fh.write(data)
+        S.setdefault("kdms", {})[os.path.basename(dest)] = {"title": info[0], "to": info[2], "saved": today().isoformat()}
+        RUN["kdms"] = RUN.get("kdms", 0) + 1
+        report.append("KDM saved: %s (valid %s to %s) for %s -> %s" % (info[0][:50] or fn, info[1] or "?", info[2] or "?", info[3] or "?", os.path.basename(dest)))
 
 
 # ===================================================================================================
@@ -1300,9 +1408,12 @@ def ads_housekeeping(S):
        - HBR / special ads expire the day after their campaign end date (the date comes from the information email)
        - weekly Chicago ads (sv_YYYYMMDD_..._chicago) expire ADS_WEEKLY_DELETE_DAYS after the date in the folder name
     Returns a list of text lines about what it did."""
-    if S.get("ads_cleanup_day") == today().isoformat():
+    stamp = today().isoformat() + "|2"                # the "|2" makes the first run after this update clean up once more today
+    if S.get("ads_cleanup_day") == stamp:
         return []
-    S["ads_cleanup_day"] = today().isoformat()
+    S["ads_cleanup_day"] = stamp
+    first_look = S.get("ads_cleanup_ver") != 2
+    S["ads_cleanup_ver"] = 2
     did = []
     t = today()
     root_ok = os.path.isdir(ADS_TARGET_ROOT)
@@ -1320,16 +1431,30 @@ def ads_housekeeping(S):
                     did.append("archived special ad %s (ended %s)" % (os.path.basename(f), a.get("end") or "?"))
                 except Exception as e:
                     did.append("COULD NOT archive %s: %s" % (f, e))
-        pat = re.compile(r"^sv_(\d{8})_.*_chicago$", re.I)
+        pat = re.compile(r"^sv_(\d{8})", re.I)
+        tracked = {os.path.normcase(os.path.normpath(a.get("folder") or "")): a for a in S["ads"].values() if a.get("kind") == "weekly"}
         for item in sorted(os.listdir(ADS_TARGET_ROOT)):
             full = os.path.join(ADS_TARGET_ROOT, item)
-            m = pat.match(item)
-            if not (m and os.path.isdir(full)):
+            if not os.path.isdir(full):
                 continue
+            m = pat.match(item)
+            why = ""
             try:
-                if (t - datetime.strptime(m.group(1), "%Y%m%d").date()).days >= ADS_WEEKLY_DELETE_DAYS:
+                if m:
+                    age = (t - datetime.strptime(m.group(1), "%Y%m%d").date()).days
+                    why = "dated %s, %d days ago" % (m.group(1), age)
+                    expired = age >= ADS_WEEKLY_DELETE_DAYS
+                else:
+                    a = tracked.get(os.path.normcase(os.path.normpath(full)))
+                    got = _d(a.get("date", "")) if a else None
+                    # a weekly ad with no date in its name: it arrived the week before, so it is surely over two weeks after the email
+                    expired = bool(got and (t - got).days >= ADS_WEEKLY_DELETE_DAYS + 7)
+                    why = ("weekly ad from the %s email" % got.isoformat()) if got else "not a weekly ad folder"
+                if expired:
                     archive_ad(full)
                     did.append("archived weekly ad " + item)
+                elif first_look:
+                    did.append("looked at %s (%s), kept" % (item, why))
             except Exception as e:
                 did.append("COULD NOT archive %s: %s" % (item, e))
     arch = os.path.normpath(ADS_ARCHIVE_ROOT)
@@ -1372,9 +1497,12 @@ def ads_cycle(S, problems, dry=False):
                 a["status"] = "failed"
                 problems.append("ad download FAILED after %d tries: %s (%s). Download it by hand: %s" % (ADS_MAX_TRIES, a["subj"][:60], e, url))
     if not dry:
+        notes = []
         for line in ads_housekeeping(S):
             log("Ads: " + line)
-            (problems.append(line) if line.startswith("COULD NOT") else discord_log("**Ad cleanup**\n" + line))
+            (problems.append(line) if line.startswith("COULD NOT") else notes.append(line))
+        if notes:
+            discord_log("**Ad cleanup**\n" + "\n".join(notes))
 
 
 # ===================================================================================================
@@ -2571,6 +2699,8 @@ def run_log_line(S, plan, majors, minors, started):
              "mail: %s new" % mail, body, "sheet: %s" % RUN.get("sheet", "-")]
     if RUN.get("ads"):
         parts.append("ads downloaded: %d" % RUN["ads"])
+    if RUN.get("kdms"):
+        parts.append("KDMs saved: %d" % RUN["kdms"])
     if minors:
         parts.append("minor: %d" % len(minors))
     if majors:
@@ -2651,6 +2781,18 @@ def send_alerts(S, plan, specials, problems, dry=False):
 # ===================================================================================================
 #  ONE CYCLE
 # ===================================================================================================
+NOTABLE_RE = re.compile(r"fail|error|skipped|crash|traceback|download|archiv|delet|ingest|kdm|key|PROBLEM|ALERT|Ads:|ad cleanup|could not", re.I)
+
+
+def run_detail(lines=None):
+    """The run's own log lines as one Discord message, or '' when nothing in them is worth reading."""
+    lines = RUN_LINES if lines is None else lines
+    if not any(NOTABLE_RE.search(l) for l in lines):
+        return ""
+    keep = [l[11:300] for l in lines if "Discord error" not in l][-60:]        # drop the date, keep the time
+    return "**Run details**\n```\n%s\n```" % "\n".join(keep)[-1700:]
+
+
 def _end_of_run(S, plan, specials, majors, minors, started, dry):
     if dry:
         return
@@ -2658,12 +2800,17 @@ def _end_of_run(S, plan, specials, majors, minors, started, dry):
         discord_log(run_log_line(S, plan, majors, minors, started))
     else:
         healthcheck(S, plan, majors, dry)
+    if LOG_DETAIL:
+        text = run_detail()
+        if text:
+            discord_log(text)
 
 
 def run_cycle(dry=False):
     S = load_state()
     problems = []
     RUN.clear()
+    del RUN_LINES[:]
     started = time.time()
     try:
         # ---- rules from the sheet (falls back to the last copy we saw) ----
@@ -2908,6 +3055,16 @@ def run_check():
             line("Uptime Kuma", False, str(e))
     else:
         line("Uptime Kuma", True, "(no push URL set)")
+    if KDM_ENABLED:
+        try:
+            os.makedirs(kdm_dir(), exist_ok=True)
+            probe = os.path.join(kdm_dir(), ".write_test")
+            with open(probe, "w") as fh:
+                fh.write("ok")
+            os.remove(probe)
+            line("Keys folder", True, "%s (writable)" % kdm_dir())
+        except Exception as e:
+            line("Keys folder", False, "%s  %s" % (kdm_dir(), e))
     if ADS_ENABLED:
         try:
             req = urllib.request.Request("https://portal.cielocinema.com/", headers={"User-Agent": "Mozilla/5.0"})
