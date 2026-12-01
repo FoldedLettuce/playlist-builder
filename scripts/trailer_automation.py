@@ -1022,6 +1022,9 @@ def apply_message(S, msg, kind, report):
                         report.append("bulletin " + r)
 
 
+MAIL_BACKFILL_VER = 2
+
+
 def _kind_of(M, uid):
     """What kind of email is this one? (headers first, then a look at the attachment names for KDMs)"""
     typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
@@ -1069,19 +1072,26 @@ def imap_ingest(S):
                 report.append("ERROR on message %d: %s" % (uid, e))
             st["last_uid"] = max(st["last_uid"], uid)
         log("Gmail: %d new messages looked at" % len(uids))
-        if KDM_ENABLED and not S.get("kdm_backfilled"):
+        if S.get("mail_backfill") != MAIL_BACKFILL_VER:
+            # one look back after an update that changed how emails are read (this one: Deluxe key emails by sender, and
+            # special ad campaign emails that an older run may have passed over). Safe to repeat: nothing is saved twice.
             try:
-                since = (today() - timedelta(days=KDM_LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+                days = max(KDM_LOOKBACK_DAYS, ADS_LOOKBACK_DAYS)
+                since = (today() - timedelta(days=days)).strftime("%d-%b-%Y")
                 typ, data = M.uid("SEARCH", None, "SINCE", since)
+                seen = 0
                 for uid in sorted(int(x) for x in (data[0] or b"").split()):
                     if uid in uids:
                         continue                    # the loop above already handled it
-                    if _kind_of(M, uid) == "kdm":
+                    kind = _kind_of(M, uid)
+                    if kind in ("kdm", "campaign"):
                         typ, d = M.uid("FETCH", str(uid), "(BODY.PEEK[])")
-                        apply_message(S, email.message_from_bytes(d[0][1], policy=policy.default), "kdm", report)
-                S["kdm_backfilled"] = True
+                        apply_message(S, email.message_from_bytes(d[0][1], policy=policy.default), kind, report)
+                        seen += 1
+                log("Gmail: look back re-read %d KDM / special ad emails from the last %d days" % (seen, days))
+                S["mail_backfill"] = MAIL_BACKFILL_VER
             except Exception as e:
-                log("Gmail: KDM look back failed (%s), will try again next run" % e)
+                log("Gmail: look back failed (%s), will try again next run" % e)
         scan_email_drop(S, report)
     finally:
         try:
