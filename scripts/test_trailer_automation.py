@@ -77,6 +77,46 @@ class KeepRule(unittest.TestCase):
         self.assertEqual(len(p["deletes"]), 3)
 
 
+class ContentChangeCampaign(unittest.TestCase):
+    TEXT = ("Hello, Starting FRIDAY, November 20th, CHEVY will be taking over the TRAILER PACK position and will run up to and "
+            "including THURSDAY, December 31st. They have requested a content change on THURSDAY, NOVEMBER 26th. Both are :60 seconds "
+            "& will run on All Ratings\nASSET DETAILS:\nContent #1: (11/20 - 11/25)\nChevy A 60 Flat TRL.GMC.0726.146\nChevy A 60 Scope TRL.GMC.0726.147\n"
+            "Content #2: (11/26-12/31)\nChevy B 60 Flat TRL.GMC.1126.477\nChevy B 60 Scope TRL.GMC.1126.478\n"
+            "CONTENT DELIVERY:\nContent #1: (11/20 - 11/25)\nFTP: now\nContent #2: (11/26-12/31)\nFTP: now\n"
+            "DOWNLOAD LINKS:\nContent #1: (11/20 - 11/25)\nContent #2: (11/26-12/31)\n")
+    HTML = "".join('<a href="https://www.dropbox.com/scl/fo/%s/X?rlkey=k&amp;dl=0"><span>%s</span></a>' % (n, lab) for n, lab in (
+        ("a1", "TRL.GMC.0726.146_chvyA_flat"), ("a2", "TRL.GMC.0726.147_chvyA_scope"),
+        ("b1", "TRL.GMC.1126.477_chvyB_flat"), ("b2", "TRL.GMC.1126.478_chvyB_scope")))
+
+    def test_two_content_blocks_become_two_campaigns(self):
+        from datetime import date
+        cs = ta.parse_campaigns("CHEVY Trailer Pack Campaign - Starting FRIDAY, November 20th", self.TEXT, date(2026, 11, 19), self.HTML)
+        self.assertEqual([(c["start"], c["end"]) for c in cs], [("2026-11-20", "2026-11-25"), ("2026-11-26", "2026-12-31")])
+        self.assertEqual(cs[1]["ids"], ["TRL.GMC.1126.477", "TRL.GMC.1126.478"])
+        self.assertIn("/b1/", cs[1]["flat_url"])
+        self.assertIn("/b2/", cs[1]["scope_url"])
+        self.assertIn("/a1/", cs[0]["flat_url"])
+        self.assertEqual(cs[1]["length"], 60)
+
+    def test_old_merged_entry_is_replaced(self):
+        from datetime import date
+        from email.message import EmailMessage
+        ta.TODAY_OVERRIDE = date(2026, 11, 30)
+        try:
+            S = ta.new_state()
+            ids = ["TRL.GMC.0726.146", "TRL.GMC.0726.147", "TRL.GMC.1126.477", "TRL.GMC.1126.478"]
+            S["specials"]["|".join(ids) + "|2026-11-20|2026-12-31"] = {"ids": ids, "brand": "GMC", "placement": "Trailer", "start": "2026-11-20",
+                                                                       "end": "2026-12-31", "received": "2026-11-19", "alerts": [], "exclude": [], "length": 0}
+            m = EmailMessage()
+            m["From"], m["Subject"], m["Date"] = "x@cinemaproductionsinc.com", "CHEVY Trailer Pack Campaign - Starting FRIDAY, November 20th", "Thu, 19 Nov 2026 09:10:04 -0600"
+            m.set_content("<p>" + self.TEXT.replace("\n", "<br>") + "</p>" + self.HTML, subtype="html")
+            ta.apply_message(S, m, "campaign", [])
+            self.assertEqual(len(S["specials"]), 2)
+            self.assertTrue(all(v["end"] != "2026-12-31" or v["start"] == "2026-11-26" for v in S["specials"].values()))
+        finally:
+            ta.TODAY_OVERRIDE = None
+
+
 class SpecialAdEmail(unittest.TestCase):
     TEXT = ("Hello,\n\nStarting THURSDAY, November 26th, GEICO will be taking over the MARQUEE\n"
             "position and will run up to and including Sunday, December 27th\n\n"
