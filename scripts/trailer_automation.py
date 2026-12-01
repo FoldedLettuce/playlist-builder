@@ -902,7 +902,7 @@ def parse_campaign(subj, text, received=None, html=""):
         end = _month_day(me.group(1), me.group(2), year)
     if start and end and end < start:
         end = _month_day(me.group(1), me.group(2), year + 1)
-    ln = re.search(r"spot is\s*:?\s*(\d+)\s*(?:sec|s\b|:)?", flat, re.I)
+    ln = re.search(r"spots? (?:is|are)\s*:?\s*(\d+)\s*(?:sec|s\b|:)?", flat, re.I) or re.search(r"\b(?:are|is)\s*:(\d+)\s*sec", flat, re.I)
     placement = "Late Marquee" if re.search(r"marquee", (subj or "") + " " + flat, re.I) else \
                 ("Trailer" if re.search(r"trailer", subj or "", re.I) else "")
     links = {"flat": "", "scope": ""}
@@ -918,6 +918,49 @@ def parse_campaign(subj, text, received=None, html=""):
             "start": start.isoformat() if start else "", "end": end.isoformat() if end else "",
             "length": int(ln.group(1)) if ln else 0, "placement": placement,
             "flat_url": links["flat"], "scope_url": links["scope"]}
+
+
+CONTENT_RE = re.compile(r"Content\s*#\s*(\d+)\s*:?\s*\(\s*(\d{1,2})/(\d{1,2})\s*-\s*(\d{1,2})/(\d{1,2})\s*\)", re.I)
+
+
+def parse_campaigns(subj, text, received=None, html=""):
+    """parse_campaign, but an email with 'Content #1: (11/20 - 11/25)' and 'Content #2: (11/26 - 12/31)' blocks (a mid-run
+    content change, like the Chevy one) becomes one campaign per block, each with its own asset ids, dates and Dropbox links."""
+    base = parse_campaign(subj, text, received, html)
+    if not base:
+        return []
+    flat = " ".join((text or "").split())
+    marks = list(CONTENT_RE.finditer(flat))
+    firsts = {}
+    for m in marks:
+        firsts.setdefault(m.group(1), m)
+    if len(firsts) < 2:
+        return [base]
+    year = (received or today()).year
+    ordered = sorted(firsts.values(), key=lambda m: m.start())
+    out = []
+    for m in ordered:
+        nxt = next((x.start() for x in marks if x.start() > m.start()), len(flat))
+        ids = sorted(set(re.findall(r"(?:MAR|TRL)\.[A-Z0-9]+\.\d{3,4}\.\d+", flat[m.start():nxt])))
+        if not ids:
+            continue
+        try:
+            start = date(year, int(m.group(2)), int(m.group(3)))
+            end = date(year, int(m.group(4)), int(m.group(5)))
+            if end < start:
+                end = date(year + 1, end.month, end.day)
+        except ValueError:
+            continue
+        c = dict(base, ids=ids, start=start.isoformat(), end=end.isoformat(), flat_url="", scope_url="")
+        for href, label in re.findall(r"<a\s[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", html or "", re.I | re.S):
+            lab = re.sub(r"<[^>]+>", "", label)
+            if "dropbox.com" not in href.lower() or not any(i in lab for i in ids):
+                continue
+            kind = "flat" if "flat" in lab.lower() else ("scope" if "scope" in lab.lower() else "")
+            if kind and not c[kind + "_url"]:
+                c[kind + "_url"] = href.replace("&amp;", "&")
+        out.append(c)
+    return out or [base]
 
 
 def dropbox_direct(url):
@@ -952,7 +995,9 @@ def apply_campaign(S, c, subj, received, report):
                 report.append("campaign email has no Dropbox %s link: %s" % (kind, subj[:60]))
                 continue
             direct = dropbox_direct(url)
-            if direct not in S["ads"]:
+            if direct in S["ads"]:
+                S["ads"][direct]["end"] = c["end"]        # an older version may have stored the whole run's end date
+            else:
                 S["ads"][direct] = {"subj": ("%s %s" % (subj, kind))[:90], "date": received.isoformat(), "status": "pending",
                                     "tries": 0, "folder": "", "kind": "hbr", "end": c["end"], "cpls": []}
 
@@ -1003,9 +1048,15 @@ def apply_message(S, msg, kind, report):
                     raw += part.get_content()
                 except Exception:
                     pass
-        c = parse_campaign(subj, _msg_text(msg), _msg_date(msg), raw)
-        if c:
-            apply_campaign(S, c, subj, _msg_date(msg), report)
+        cs = parse_campaigns(subj, _msg_text(msg), _msg_date(msg), raw)
+        if cs:
+            for c in cs:
+                apply_campaign(S, c, subj, _msg_date(msg), report)
+            if len(cs) > 1:                              # drop a merged entry an older version made from the same email
+                new_ids = {i for c in cs for i in c["ids"]}
+                keep = {"|".join(c["ids"]) + "|" + c["start"] + "|" + c["end"] for c in cs}
+                for k in [k for k, v in S["specials"].items() if k not in keep and set(v["ids"]) == new_ids]:
+                    del S["specials"][k]
         else:
             report.append("campaign email has no asset ids: %s" % subj[:60])
     elif kind == "kdm":
@@ -1022,7 +1073,7 @@ def apply_message(S, msg, kind, report):
                         report.append("bulletin " + r)
 
 
-MAIL_BACKFILL_VER = 2
+MAIL_BACKFILL_VER = 3
 
 
 def _kind_of(M, uid):
