@@ -61,6 +61,14 @@ test('a feature without a valid key is flagged', () => {
   assert.match(run([marker, key('LONG_FTR-3D_X', 'B15262', '2026-11-27 00:00', '2026-12-04 02:00'), key('LONG_OTHER', 'B15262', '2026-11-27 00:00', '2026-12-04 02:00')])[0].text, /different version/)
 })
 
+test('the Coke spot is named by its flight', () => {
+  const rows = synth().map((r) => (r.role === 'COKE' ? Object.assign({}, r, { cpl_name: `KO60-FLT12-GEN_ADV_${r.format[0]}_X` }) : r))
+  const film = { id: 'f', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-11-29', slots: ['S1'] }
+  const coke = PB.buildPlan(PB.loadData(rows), { films: [film] }).playlists[0].items.find((i) => i.kind === 'coke')
+  assert.equal(coke.label, 'Coke Flight 12 ad')
+  assert.equal(coke.flight, '12')
+})
+
 test('SV week numbering resets with the calendar year', () => {
   assert.equal(U.svWeek('2026-11-23'), 47)
   assert.equal(U.svWeek('2026-11-29'), 47)

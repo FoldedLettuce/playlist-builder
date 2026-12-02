@@ -468,7 +468,8 @@
     if (A.late.ad) add({ kind: 'sv', label: 'SV ad (late)', cpl: A.late.ad.cpl, runtime: A.late.ad.runtime })
     let coke = null
     if (A.coke.ad) {
-      coke = add({ kind: 'coke', label: 'Coke ad', cpl: A.coke.ad.cpl, runtime: A.coke.ad.runtime })
+      const flight = (/-FLT(\d+)-/i.exec(A.coke.ad.cpl) || [])[1] || ''
+      coke = add({ kind: 'coke', label: flight ? `Coke Flight ${flight} ad` : 'Coke ad', flight, cpl: A.coke.ad.cpl, runtime: A.coke.ad.runtime })
       cue(coke, 'Coke')
       if (flat) cue(coke, 'Projector Flat')
     }

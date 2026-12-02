@@ -2610,9 +2610,7 @@ def playlist_data(S, plan, printout, lookup, t=None, printout_ok=True):
             start, end = window
             if kind == "GEN":
                 rows.append(_pd_row("COKE", fmt, "", "", "ALL", "", start, end, name, need_runtime(name)))
-            elif not gpg:
-                alerts.append("Playlist Data: Coke GPG flight %d is on the servers but the Printout has no GPG TITLES line, so it is not written" % fl)
-            else:
+            elif gpg:                                      # without a GPG TITLES line the GEN or GPG pick is made by hand
                 rt = need_runtime(name)
                 for title in gpg:
                     rows.append(_pd_row("COKE", fmt, "", "", "G,PG", "", start, end, name, rt, only=title, notes="GPG flight %d" % fl))
