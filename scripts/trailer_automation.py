@@ -1397,6 +1397,28 @@ def _when(text):
     return t.astimezone().strftime("%a %m/%d %I:%M %p") if t else "?"
 
 
+KDM_LIST_MARKER = "(key list)"
+
+
+def kdm_rows():
+    """KDM rows for the Playlist Data tab, so the playlist app can warn about a feature with no valid key.
+    Read from the files in Keys and Extra (a key dropped in by hand counts too). Times are this PC's local time.
+    The marker row tells the app the key list is being reported, even when there are no keys at all."""
+    found = set()
+    for folder in (kdm_dir(), os.path.join(kdm_dir(), KDM_EXTRA_DIR)):
+        for _, data, info in _kdm_files(folder):
+            times = [_parse_time(_kdm_time(data, t)) for t in ("ContentKeysNotValidBefore", "ContentKeysNotValidAfter")]
+            if not info[0] or not all(times):
+                continue
+            serial = re.search(r"\.(B\d{4,})\.", info[3])
+            start, end = (t.astimezone().strftime("%Y-%m-%d %H:%M") for t in times)
+            found.add((info[0], serial.group(1) if serial else info[3], start, end))
+    rows = [_pd_row("KDM", "", "", "", "", "", cpl=KDM_LIST_MARKER, runtime=None)]
+    rows += [_pd_row("KDM", "", "", "", "", "", start, end, title, None, notes=server)
+             for title, server, start, end in sorted(found)]
+    return [[r[h] for h in PD_HEADER] for r in rows]
+
+
 def kdm_alert(news):
     """One Discord message for the new keys, grouped by film. Versions are listed once even with a key per server."""
     films = {}
@@ -3209,6 +3231,11 @@ def run_cycle(dry=False):
                 pd_rows, plan["pd_alerts"] = playlist_data(S, plan, parse_printout(lines, today()),
                                                            lambda slug, hint: resolve_film(S, rules, slug, hint),
                                                            printout_ok=printout_ok or bool(lines))
+                if KDM_ENABLED:
+                    try:
+                        pd_rows = pd_rows + kdm_rows()
+                    except Exception as e:                 # the rest of the tab is still good without the key list
+                        log("Key list for the Playlist Data tab failed: %s" % e)
                 log("Playlist Data: %d rows, %d alert(s)" % (len(pd_rows), len(plan["pd_alerts"])))
                 if dry:
                     log("(dry run: Playlist Data preview written to %s)" % write_preview(pd_rows))

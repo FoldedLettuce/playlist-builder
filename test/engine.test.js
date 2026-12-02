@@ -29,6 +29,36 @@ function synth() {
   return r
 }
 
+test('a feature without a valid key is flagged', () => {
+  const key = (cpl, server, from, to) => row({ role: 'KDM', cpl_name: cpl, start_date: from, end_date: to, notes: server })
+  const run = (extra) => {
+    const ctx = PB.loadData(synth().concat(extra))
+    const film = { id: 'f', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-11-29', slots: ['S1'] }
+    return PB.buildPlan(ctx, { films: [film] }).flags.filter((f) => /key/i.test(f.text))
+  }
+  const marker = row({ role: 'KDM', cpl_name: '(key list)' })
+  const both = (from, to) => [marker, key('LONG_FTR', 'B1', from, to), key('LONG_FTR', 'B2', from, to)]
+
+  assert.equal(run([]).length, 0, 'sheet without a key list stays quiet')
+  assert.equal(run(both('2026-11-27 00:00', '2026-12-04 02:00')).length, 0)
+
+  const none = run([marker])
+  assert.equal(none.length, 1)
+  assert.equal(none[0].level, 'error')
+  assert.match(none[0].text, /No key for LONG_FTR/)
+
+  // runs out on the 28th, so only the 29th (and the 28th show that ends after the cut off) are affected
+  const short = run(both('2026-11-27 00:00', '2026-11-28 12:00'))
+  assert.equal(short[0].level, 'error')
+  assert.doesNotMatch(short[0].text, /Nov 27/)
+
+  const one = run([marker, key('LONG_FTR', 'B1', '2026-11-27 00:00', '2026-12-04 02:00')])
+  assert.equal(one[0].level, 'warn')
+  assert.match(one[0].text, /Only server B1/)
+
+  assert.match(run([marker, key('LONG_FTR-3D_X', 'B1', '2026-11-27 00:00', '2026-12-04 02:00'), key('LONG_OTHER', 'B1', '2026-11-27 00:00', '2026-12-04 02:00')])[0].text, /different version/)
+})
+
 test('SV week numbering resets with the calendar year', () => {
   assert.equal(U.svWeek('2026-11-23'), 47)
   assert.equal(U.svWeek('2026-11-29'), 47)

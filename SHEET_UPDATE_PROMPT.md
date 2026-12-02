@@ -16,7 +16,7 @@ One header row, then one row per CPL. Fully rewrite the tab each run (idempotent
 
 | column | meaning |
 |---|---|
-| role | `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD` |
+| role | `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD`, `KDM` (key list for the key warnings: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-DD HH:MM`, server serial in `notes`, plus a `(key list)` marker row) |
 | format | `SCOPE`, `FLAT`, or `F-200` (features only, a flat DCP framed F-200 like CatInTheHat...F-200) |
 | title | clean film name for FEATURE and TRAILER (no `TLR-x`). Blank for ads |
 | version | trailers only, e.g. `TLR-6`, `TLR-1R` |

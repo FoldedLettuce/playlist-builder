@@ -162,6 +162,49 @@
    * rawRows: array of objects keyed by the "Playlist Data" tab header names.
    * Returns ctx used by buildPlan.
    */
+  const KDM_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/ // theatre local time, so plain string compare works
+
+  // Every show needs a key for that exact CPL that is valid from the feature's start to its end, on both servers
+  // (screens can be swapped, and which server serial is which screen is not known here).
+  function checkKeys(ctx, cfg, days, flag) {
+    if (!ctx.kdmListed) return
+    const servers = Object.keys(cfg.screens).length
+    const stamp = (day, sec) => `${addDays(day, Math.floor(sec / 86400))} ${fmtClock(sec % 86400).slice(0, 5)}`
+    const found = new Map()
+    for (const dp of days) {
+      for (const s of dp.shows) {
+        const cpl = s.film.feature.cpl.toLowerCase()
+        const mine = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
+        const from = stamp(dp.day, s.featureStart)
+        const to = stamp(dp.day, Math.ceil(s.featureEnd))
+        const good = [...new Set(mine.filter((k) => k.from <= from && k.to >= to).map((k) => k.server))]
+        if (good.length >= servers) continue
+        let level = 'error'
+        let text
+        if (good.length) {
+          level = 'warn'
+          text = `Only server ${good.join(', ')} has a valid key, check that it covers the screen being used`
+        } else if (mine.length) {
+          const windows = [...new Set(mine.map((k) => `${k.from} to ${k.to}`))].sort()
+          text = `No valid key for the feature at these times (keys on file run ${windows.join(', ')})`
+        } else {
+          const slug = cpl.split('_')[0]
+          const other = ctx.kdms.some((k) => k.cpl.toLowerCase().split('_')[0] === slug)
+          text = `No key for ${s.film.feature.cpl}` + (other ? ' (there are keys for a different version of this film)' : '')
+        }
+        const id = `${s.pl.name}|${text}`
+        if (!found.has(id)) found.set(id, { level, text, pl: s.pl, shows: [] })
+        found.get(id).shows.push(`${fmtShortDate(dp.day)} ${fmt12(s.showSec)}`)
+      }
+    }
+    for (const f of found.values()) {
+      const more = f.shows.length > 4 ? ` and ${f.shows.length - 4} more` : ''
+      const text = `${f.text}. Affects ${f.shows.slice(0, 4).join(', ')}${more}`
+      f.pl.warnings.push({ level: f.level, text })
+      flag(f.level, `${f.pl.name}: ${text}`)
+    }
+  }
+
   function loadData(rawRows) {
     const warnings = []
     const rows = rawRows.map((r, i) => {
@@ -172,12 +215,22 @@
     const features = []
     const trailerMap = new Map()
     const ads = []
+    const kdms = []
+    let kdmListed = false // true once the trailer script reports its keys, so older data never raises false alarms
     const ROLES = ['SV_EARLY', 'SV_LATE', 'COKE', 'CHEVY', 'MARQUEE', 'PRESHOW', 'RATING_CARD']
 
     rows.forEach((r, order) => {
       const role = String(r.role || '').trim().toUpperCase().replace(/[\s-]+/g, '_')
       if (!role) return
       const cpl = String(r.cpl_name || '').trim()
+      if (role === 'KDM') {
+        kdmListed = true
+        const from = String(r.start_date || '').trim()
+        const to = String(r.end_date || '').trim()
+        if (KDM_TIME.test(from) && KDM_TIME.test(to)) kdms.push({ cpl, from, to, server: String(r.notes || '').trim() })
+        else if (from || to) warnings.push(`Row ${r._row}: KDM "${cpl}" has unreadable dates, ignored`)
+        return
+      }
       const runtime = parseDur(r.runtime_sec)
       const format = normFormat(r.format)
       if (role !== 'FEATURE' && role !== 'TRAILER' && !ROLES.includes(role)) {
@@ -259,7 +312,7 @@
     }
     const trailers = [...best.values()].sort((a, b) => a.order - b.order)
     features.sort((a, b) => (b.openDate || '').localeCompare(a.openDate || '') || a.title.localeCompare(b.title))
-    return { features, trailers, ads, warnings }
+    return { features, trailers, ads, warnings, kdms, kdmListed }
   }
 
   /* ------------------------------------------------------------- ad lookup */
@@ -701,6 +754,8 @@
       assignScreens(shows, cfg, (lvl, txt) => flag(lvl, `${fmtShortDate(d)}: ${txt}`))
       dayPlans.push({ day: d, shows })
     }
+
+    checkKeys(ctx, cfg, dayPlans, flag)
 
     // ---- schedule entries (group consecutive days)
     const entries = []

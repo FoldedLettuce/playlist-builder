@@ -381,6 +381,18 @@ class KdmsAndLogs(unittest.TestCase):
         ta.apply_message(S, self.mail([("keep.xml", self.KDM)]), "kdm", rep)      # expired keys are never saved again
         self.assertEqual(self.listing(), ["other.xml"])
 
+    def test_key_list_rows_for_the_playlist_app(self):
+        os.makedirs(os.path.join(ta.KDM_DIR, "Extra"))
+        data = self.KDM.replace(b"SR1000-12345", b"MD.B15074.SR1000.GDC")
+        for path in ("a.xml", "Extra/copy.xml"):
+            with open(os.path.join(ta.KDM_DIR, path), "wb") as f:
+                f.write(data)
+        rows = [dict(zip(ta.PD_HEADER, r)) for r in ta.kdm_rows()]
+        self.assertEqual([r["role"] for r in rows], ["KDM", "KDM"])
+        self.assertEqual(rows[0]["cpl_name"], "(key list)")
+        self.assertEqual((rows[1]["cpl_name"], rows[1]["notes"]), ("Hexed_FTR", "B15074"))
+        self.assertRegex(rows[1]["end_date"], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+
     def test_subject_with_kdm_is_classified(self):
         self.assertEqual(ta.classify_message("anyone@example.com", "KDM for Hexed"), "kdm")
 
