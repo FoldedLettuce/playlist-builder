@@ -44,8 +44,8 @@
     defaultRatingCardSec: 6, // only used if the sheet has no RATING_CARD row
     toleranceSec: 0.5,
     screens: {
-      1: { name: 'Cinema 1', ip: '10.0.0.187' },
-      2: { name: 'Cinema 2', ip: '10.0.0.188' },
+      1: { name: 'Cinema 1', ip: '10.0.0.187', kdm: 'B15262' }, // kdm = the GDC server serial keys are made for
+      2: { name: 'Cinema 2', ip: '10.0.0.188', kdm: 'B15074' },
     },
     names: { blackStart: 'Black MOS 1min', blackEnd: 'Black MOS 5sec' },
   }
@@ -162,6 +162,50 @@
    * rawRows: array of objects keyed by the "Playlist Data" tab header names.
    * Returns ctx used by buildPlan.
    */
+  const KDM_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/ // theatre local time, so plain string compare works
+
+  // Every show needs a key for that exact CPL, made for the server of the screen it plays on (after any theatre swap),
+  // and valid from the feature's start to its end.
+  function checkKeys(ctx, cfg, days, flag) {
+    if (!ctx.kdmListed) return
+    const stamp = (day, sec) => `${addDays(day, Math.floor(sec / 86400))} ${fmtClock(sec % 86400).slice(0, 5)}`
+    const found = new Map()
+    for (const dp of days) {
+      for (const s of dp.shows) {
+        const cpl = s.film.feature.cpl.toLowerCase()
+        const screen = cfg.screens[s.screen]
+        const all = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
+        const mine = all.filter((k) => k.server === screen.kdm)
+        const from = stamp(dp.day, s.featureStart)
+        const to = stamp(dp.day, Math.ceil(s.featureEnd))
+        const covers = (k) => k.from <= from && k.to >= to
+        if (mine.some(covers)) continue
+        const level = 'error'
+        const where = `${screen.name} (${screen.kdm})`
+        let text
+        if (mine.length) {
+          const windows = [...new Set(mine.map((k) => `${k.from} to ${k.to}`))].sort()
+          text = `No valid key for ${where} at these times (keys on file run ${windows.join(', ')})`
+        } else if (all.some(covers)) {
+          text = `No key for ${where}, only the other server has a valid one`
+        } else {
+          const slug = cpl.split('_')[0]
+          const other = ctx.kdms.some((k) => k.cpl.toLowerCase() !== cpl && k.cpl.toLowerCase().split('_')[0] === slug)
+          text = `No key for ${s.film.feature.cpl} on ${where}` + (other ? ' (there are keys for a different version of this film)' : '')
+        }
+        const id = `${s.pl.name}|${text}`
+        if (!found.has(id)) found.set(id, { level, text, pl: s.pl, shows: [] })
+        found.get(id).shows.push(`${fmtShortDate(dp.day)} ${fmt12(s.showSec)}`)
+      }
+    }
+    for (const f of found.values()) {
+      const more = f.shows.length > 4 ? ` and ${f.shows.length - 4} more` : ''
+      const text = `${f.text}. Affects ${f.shows.slice(0, 4).join(', ')}${more}`
+      f.pl.warnings.push({ level: f.level, text })
+      flag(f.level, `${f.pl.name}: ${text}`)
+    }
+  }
+
   function loadData(rawRows) {
     const warnings = []
     const rows = rawRows.map((r, i) => {
@@ -172,12 +216,22 @@
     const features = []
     const trailerMap = new Map()
     const ads = []
+    const kdms = []
+    let kdmListed = false // true once the trailer script reports its keys, so older data never raises false alarms
     const ROLES = ['SV_EARLY', 'SV_LATE', 'COKE', 'CHEVY', 'MARQUEE', 'PRESHOW', 'RATING_CARD']
 
     rows.forEach((r, order) => {
       const role = String(r.role || '').trim().toUpperCase().replace(/[\s-]+/g, '_')
       if (!role) return
       const cpl = String(r.cpl_name || '').trim()
+      if (role === 'KDM') {
+        kdmListed = true
+        const from = String(r.start_date || '').trim()
+        const to = String(r.end_date || '').trim()
+        if (KDM_TIME.test(from) && KDM_TIME.test(to)) kdms.push({ cpl, from, to, server: String(r.notes || '').trim() })
+        else if (from || to) warnings.push(`Row ${r._row}: KDM "${cpl}" has unreadable dates, ignored`)
+        return
+      }
       const runtime = parseDur(r.runtime_sec)
       const format = normFormat(r.format)
       if (role !== 'FEATURE' && role !== 'TRAILER' && !ROLES.includes(role)) {
@@ -259,7 +313,7 @@
     }
     const trailers = [...best.values()].sort((a, b) => a.order - b.order)
     features.sort((a, b) => (b.openDate || '').localeCompare(a.openDate || '') || a.title.localeCompare(b.title))
-    return { features, trailers, ads, warnings }
+    return { features, trailers, ads, warnings, kdms, kdmListed }
   }
 
   /* ------------------------------------------------------------- ad lookup */
@@ -701,6 +755,8 @@
       assignScreens(shows, cfg, (lvl, txt) => flag(lvl, `${fmtShortDate(d)}: ${txt}`))
       dayPlans.push({ day: d, shows })
     }
+
+    checkKeys(ctx, cfg, dayPlans, flag)
 
     // ---- schedule entries (group consecutive days)
     const entries = []

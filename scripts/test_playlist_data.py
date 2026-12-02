@@ -390,7 +390,7 @@ class WholeRun(unittest.TestCase):
         self.assertEqual(tab["headers"], ta.PD_HEADER)
         self.assertTrue(tab["plain"])
         self.assertGreater(len(tab["rows"]), 40)
-        self.assertEqual({r[0] for r in tab["rows"]}, {"FEATURE", "TRAILER", "SV_EARLY", "SV_LATE", "COKE", "CHEVY", "MARQUEE", "PRESHOW", "RATING_CARD"})
+        self.assertEqual({r[0] for r in tab["rows"]}, {"FEATURE", "TRAILER", "SV_EARLY", "SV_LATE", "COKE", "CHEVY", "MARQUEE", "PRESHOW", "RATING_CARD", "KDM"})
 
 
 class BuilderCrash(unittest.TestCase):
