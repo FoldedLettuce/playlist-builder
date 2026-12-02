@@ -124,8 +124,11 @@ ADS_DROP_DIR = ""                  # blank = DATA_DIR/email_drop . Save a specia
 ADS_MAX_TRIES = 3                  # failed downloads are retried every cycle, then you get one Discord alert
 
 # --- KDMs (keys). Only saved to a folder so you can FTP in and grab them. Nothing is uploaded to the servers. ---
+# Keys for versions you would play go in the Keys folder. 3D, open caption, IMAX etc. go in Keys\Extra. Expired keys are deleted.
 KDM_ENABLED = True
 KDM_DIR = ""                       # blank = a "Keys" folder inside ADS_TARGET_ROOT
+KDM_EXTRA_DIR = "Extra"            # sub folder of the Keys folder for versions you would not normally play
+KDM_DELETE_EXPIRED = True          # a key is deleted (from Keys and Extra) as soon as its "not valid after" time has passed
 KDM_LOOKBACK_DAYS = 14             # only emails newer than this are saved (the first run also looks back this far once)
 
 # --- Timing ---
@@ -1201,23 +1204,233 @@ def save_kdms(S, msg, report):
         elif low.endswith(".xml"):
             blobs.append((fn, data))
     out = kdm_dir()
+    extra = os.path.join(out, KDM_EXTRA_DIR)
+    groups = set()
+    saved = []
     for fn, data in blobs:
         info = _kdm_info(data)
         if not info:
             continue                                  # an xml that is not a KDM (a CPL, a certificate ...)
-        os.makedirs(out, exist_ok=True)
-        dest = os.path.join(out, re.sub(r"[^A-Za-z0-9._() -]+", "_", fn))
+        if KDM_DELETE_EXPIRED and _kdm_expired(data):
+            report.append("KDM already expired, not saved: %s" % (info[0][:50] or fn))
+            continue
+        name = re.sub(r"[^A-Za-z0-9._() -]+", "_", fn)
+        if _same_file(os.path.join(out, name), data) or _same_file(os.path.join(extra, name), data):
+            continue                                  # already saved (in either folder)
+        why, _ = kdm_variant(info[0] or fn)
+        folder = extra if why else out
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, name)
         if os.path.exists(dest):
-            with open(dest, "rb") as fh:
-                if fh.read() == data:
-                    continue                          # already saved
             root_, ext = os.path.splitext(dest)
             dest = "%s_%s%s" % (root_, datetime.now().strftime("%H%M%S"), ext)
         with open(dest, "wb") as fh:
             fh.write(data)
         S.setdefault("kdms", {})[os.path.basename(dest)] = {"title": info[0], "to": info[2], "saved": today().isoformat()}
         RUN["kdms"] = RUN.get("kdms", 0) + 1
-        report.append("KDM saved: %s (valid %s to %s) for %s -> %s" % (info[0][:50] or fn, info[1] or "?", info[2] or "?", info[3] or "?", os.path.basename(dest)))
+        groups.add(_kdm_group(info, fn))
+        saved.append({"file": os.path.basename(dest), "title": info[0] or fn, "server": info[3],
+                      "start": _kdm_time(data, "ContentKeysNotValidBefore"), "end": _kdm_time(data, "ContentKeysNotValidAfter"),
+                      "why": why})
+        report.append("KDM saved%s: %s (valid %s to %s) for %s -> %s" % (
+            " to %s (%s)" % (KDM_EXTRA_DIR, why) if why else "", info[0][:50] or fn, info[1] or "?", info[2] or "?",
+            info[3] or "?", os.path.basename(dest)))
+    moved = demote_kdms(groups, report)
+    for k in saved:
+        if k["file"] in moved:
+            k["why"] = moved[k["file"]]
+    S.setdefault("kdm_news", []).extend(saved)
+
+
+def _same_file(path, data):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read() == data
+    except OSError:
+        return False
+
+
+def _kdm_time(data, tag):
+    """The full ISO time of one KDM date field, or ''."""
+    try:
+        for el in ET.fromstring(data).iter():
+            if el.tag.split("}")[-1] == tag:
+                return (el.text or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_time(text):
+    try:
+        t = datetime.fromisoformat((text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.astimezone()
+
+
+def _kdm_expired(data):
+    """True only when the end time is readable and has passed."""
+    end = _parse_time(_kdm_time(data, "ContentKeysNotValidAfter"))
+    if not end:
+        return False
+    if TODAY_OVERRIDE:
+        return end.date() < TODAY_OVERRIDE
+    return end < datetime.now().astimezone()
+
+
+def kdm_variant(title):
+    """(reason it always goes to Extra or '', list of reasons it goes to Extra only when a cleaner version exists).
+    Same idea as the trailer download rules. A name that cannot be understood stays in the main folder."""
+    p = parse_dcp(title)
+    parts = title.lower().split("_")
+    rest = "_".join(parts[1:])                        # never judge the film title itself ("Merchant", "Regal")
+    toks = set(re.split(r"[_\-]", rest))
+    for t in EXCLUDE_TOKENS:
+        if t in toks:
+            return ("open captions" if t in ("ocap", "opncap") else t.upper()), []
+    for x in EXCLUDE_SUBSTRINGS:
+        if x in rest:
+            return x.upper(), []
+    if p["audio"] and p["audio"] != "EN":
+        return "non-English audio (%s)" % p["audio"], []
+    soft = []
+    sound = p["sound"].lower()
+    if "atmos" in toks or "iab" in toks:
+        soft.append("Atmos/IAB")
+    if re.search(r"(^|-)71(-|$)", sound) and not re.search(r"(^|-)51(-|$)", sound):
+        soft.append("7.1")
+    if p["sub"] not in ("XX", "") and p["cap"] != "CCAP":
+        soft.append("subtitles")
+    if "redband" in toks:
+        soft.append("Redband")
+    return "", soft
+
+
+def _kdm_group(info, fn):
+    """One film on one server."""
+    return (info[3], (info[0] or fn).split("_")[0].lower())
+
+
+def _kdm_files(folder):
+    """(path, bytes, info) for every KDM directly inside a folder. Anything else is left alone."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return
+    for n in names:
+        path = os.path.join(folder, n)
+        if not n.lower().endswith(".xml") or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        info = _kdm_info(data)
+        if info:
+            yield path, data, info
+
+
+def _to_extra(path, why, report):
+    extra = os.path.join(kdm_dir(), KDM_EXTRA_DIR)
+    try:
+        os.makedirs(extra, exist_ok=True)
+        os.replace(path, os.path.join(extra, os.path.basename(path)))
+    except OSError as e:
+        report.append("COULD NOT move KDM %s to %s: %s" % (os.path.basename(path), KDM_EXTRA_DIR, e))
+        return False
+    return True
+
+
+def demote_kdms(groups, report):
+    """Atmos / 7.1 / subtitled keys move to Extra only when the same film and server has a plain key. Returns {file: reason}."""
+    found = {}
+    for path, _, info in _kdm_files(kdm_dir()):
+        why, soft = kdm_variant(info[0] or os.path.basename(path))
+        g = _kdm_group(info, os.path.basename(path))
+        if g in groups and not why:
+            found.setdefault(g, []).append((path, soft))
+    moved = {}
+    for items in found.values():
+        if all(soft for _, soft in items):
+            continue                                  # nothing cleaner, so keep what there is
+        for path, soft in items:
+            if soft and _to_extra(path, soft[0], report):
+                moved[os.path.basename(path)] = ", ".join(soft)
+                report.append("KDM moved to %s (%s, a plain version exists): %s" % (KDM_EXTRA_DIR, ", ".join(soft), os.path.basename(path)))
+    return moved
+
+
+def kdm_housekeeping(S):
+    """Sorts keys saved by an older version (once) and deletes expired keys from Keys and Extra."""
+    report = []
+    out = kdm_dir()
+    if KDM_DELETE_EXPIRED:
+        for folder in (out, os.path.join(out, KDM_EXTRA_DIR)):
+            for path, data, info in _kdm_files(folder):
+                if not _kdm_expired(data):
+                    continue
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    report.append("COULD NOT delete expired KDM %s: %s" % (os.path.basename(path), e))
+                    continue
+                S.get("kdms", {}).pop(os.path.basename(path), None)
+                report.append("Deleted expired KDM (ended %s): %s" % (info[2], os.path.basename(path)))
+    if not S.get("kdm_sorted"):
+        groups = set()
+        for path, _, info in list(_kdm_files(out)):
+            why, _ = kdm_variant(info[0] or os.path.basename(path))
+            if why:
+                if _to_extra(path, why, report):
+                    report.append("KDM moved to %s (%s): %s" % (KDM_EXTRA_DIR, why, os.path.basename(path)))
+            else:
+                groups.add(_kdm_group(info, os.path.basename(path)))
+        demote_kdms(groups, report)
+        S["kdm_sorted"] = True
+    return report
+
+
+def _when(text):
+    t = _parse_time(text)
+    return t.astimezone().strftime("%a %m/%d %I:%M %p") if t else "?"
+
+
+def kdm_alert(news):
+    """One Discord message for the new keys, grouped by film. Versions are listed once even with a key per server."""
+    films = {}
+    for k in news:
+        films.setdefault(k["title"].split("_")[0], []).append(k)
+    lines = ["**New keys ready to download**"]
+    for film, keys in sorted(films.items()):
+        use = [k for k in keys if not k["why"]]
+        other = [k for k in keys if k["why"]]
+        lines.append("**%s**" % film)
+        for title in sorted({k["title"] for k in use}):
+            same = [k for k in use if k["title"] == title]
+            lines.append("- `%s`" % title)
+            lines.append("  %d key(s), valid %s to %s" % (len(same), _when(same[0]["start"]), _when(same[0]["end"])))
+        if not use:
+            lines.append("- No key for a version you normally play, check the %s folder" % KDM_EXTRA_DIR)
+        if other:
+            lines.append("- %d in %s (%s)" % (len(other), KDM_EXTRA_DIR, ", ".join(sorted({k["why"] for k in other}))))
+    return "\n".join(lines)
+
+
+def kdm_cycle(S, problems, dry=False):
+    if not KDM_ENABLED or dry:
+        return
+    notes = []
+    for line in kdm_housekeeping(S):
+        log("KDM: " + line)
+        (problems.append(line) if line.startswith("COULD NOT") else notes.append(line))
+    if notes:
+        discord_log("**KDM cleanup**\n" + "\n".join(notes))
+    news = [k for k in S.get("kdm_news", []) if not (_parse_time(k["end"]) and _parse_time(k["end"]).date() < today())]
+    if news and main_post(S, kdm_alert(news)):
+        news = []
+    S["kdm_news"] = news
 
 
 # ===================================================================================================
@@ -2942,6 +3155,11 @@ def run_cycle(dry=False):
         except Exception as e:
             log("Ad step failed: %s" % e)
             problems.append("ad download step failed: %s" % e)
+        try:
+            kdm_cycle(S, problems, dry)            # after ads_cycle, which does not touch keys
+        except Exception as e:
+            log("KDM step failed: %s" % e)
+            problems.append("KDM step failed: %s" % e)
         for line in scan_bulletin_dir(S):
             log("  bulletin: " + line)
             if line.startswith("ERROR"):

@@ -313,6 +313,74 @@ class KdmsAndLogs(unittest.TestCase):
         ta.apply_message(S, self.mail([("KDM_Hexed_P1.xml", self.KDM)]), "kdm", rep)
         self.assertFalse(os.path.isdir(ta.KDM_DIR))
 
+    def key(self, title, server="S1", end="2026-12-10T23:59:00-06:00"):
+        return (self.KDM.replace(b"Hexed_FTR<", title.encode() + b"<").replace(b"SR1000-12345", server.encode())
+                .replace(b"2026-12-10T23:59:00-06:00", end.encode()))
+
+    def listing(self, *sub):
+        d = os.path.join(ta.KDM_DIR, *sub)
+        return sorted(n for n in os.listdir(d) if n.endswith(".xml")) if os.path.isdir(d) else []
+
+    def test_3d_and_open_caption_keys_go_to_extra_and_are_announced(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 12, 2)
+        base = "Hexed_%s_S_EN-%s_US-PG13_51-HI-VI_%s_LION_20261028_DLX_%s"
+        files = []
+        for srv in ("S1", "S2"):
+            for n, t in (("ok", base % ("FTR", "EN-CCAP", "4K", "SMPTE_OV")),
+                         ("3d", base % ("FTR-3D", "EN-CCAP", "2K", "SMPTE-3D_OV")),
+                         ("oc", base % ("FTR", "EN-OCAP", "4K", "SMPTE_VF"))):
+                files.append(("%s_%s.xml" % (n, srv), self.key(t, srv)))
+        S, rep = ta.new_state(), []
+        ta.apply_message(S, self.mail(files), "kdm", rep)
+        self.assertEqual(self.listing(), ["ok_S1.xml", "ok_S2.xml"])
+        self.assertEqual(self.listing("Extra"), ["3d_S1.xml", "3d_S2.xml", "oc_S1.xml", "oc_S2.xml"])
+        sent = []
+        old, ta.main_post = ta.main_post, lambda S, t: sent.append(t) or True
+        try:
+            ta.kdm_cycle(S, [])
+            ta.apply_message(S, self.mail(files), "kdm", rep)       # the same email again: nothing new
+            ta.kdm_cycle(S, [])
+        finally:
+            ta.main_post = old
+        self.assertEqual(len(sent), 1)
+        self.assertIn("2 key(s)", sent[0])
+        self.assertIn("4 in Extra", sent[0])
+
+    def test_atmos_key_moves_to_extra_only_when_a_plain_one_exists(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 12, 2)
+        atmos = self.key("Hexed_FTR_S_EN-XX_US-PG_51-Atmos_2K_X_20261028_DLX_SMPTE_OV")
+        plain = self.key("Hexed_FTR_S_EN-XX_US-PG_51_2K_X_20261028_DLX_SMPTE_OV")
+        S, rep = ta.new_state(), []
+        ta.apply_message(S, self.mail([("atmos.xml", atmos)]), "kdm", rep)
+        self.assertEqual(self.listing(), ["atmos.xml"])
+        ta.apply_message(S, self.mail([("plain.xml", plain)]), "kdm", rep)
+        self.assertEqual(self.listing(), ["plain.xml"])
+        self.assertEqual(self.listing("Extra"), ["atmos.xml"])
+
+    def test_expired_keys_are_deleted_from_both_folders_and_old_saves_get_sorted(self):
+        from datetime import date
+        ta.TODAY_OVERRIDE = date(2026, 12, 2)
+        os.makedirs(os.path.join(ta.KDM_DIR, "Extra"))
+        three_d = "Hexed_FTR-3D_S_EN-XX_US-PG_51_2K_X_20261028_DLX_SMPTE-3D_OV"
+        for path, data in (("gone.xml", self.key("Old_FTR", end="2026-12-01T08:00:00+00:00")),
+                           ("Extra/gone2.xml", self.key("Old_FTR", end="2026-11-20T08:00:00+00:00")),
+                           ("three.xml", self.key(three_d)), ("keep.xml", self.KDM), ("other.xml", b"<x/>")):
+            with open(os.path.join(ta.KDM_DIR, path), "wb") as f:
+                f.write(data)
+        S = ta.new_state()
+        ta.kdm_housekeeping(S)
+        self.assertEqual(self.listing(), ["keep.xml", "other.xml"])
+        self.assertEqual(self.listing("Extra"), ["three.xml"])
+        ta.TODAY_OVERRIDE = date(2026, 12, 11)
+        ta.kdm_housekeeping(S)
+        self.assertEqual(self.listing(), ["other.xml"])
+        self.assertEqual(self.listing("Extra"), [])
+        rep = []
+        ta.apply_message(S, self.mail([("keep.xml", self.KDM)]), "kdm", rep)      # expired keys are never saved again
+        self.assertEqual(self.listing(), ["other.xml"])
+
     def test_subject_with_kdm_is_classified(self):
         self.assertEqual(ta.classify_message("anyone@example.com", "KDM for Hexed"), "kdm")
 
