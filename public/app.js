@@ -372,7 +372,7 @@
             const rowCls = it.kind === 'feature' ? 'table-primary' : it.kind === 'trailer' ? '' : 'text-muted'
             return `<tr class="${rowCls}"><td>${i + 1}</td><td class="mono nowrap">${U.fmtTC(it.tc)}</td>
               <td>${esc(it.label)}${x}${it.note ? `<div class="small text-muted">${esc(it.note)}</div>` : ''}</td>
-              <td class="cpl mono">${it.cpl ? copyable(it.cpl) : '<span class="text-danger">?</span>'}</td>
+              <td class="cpl mono">${it.flight ? `Coke Flight ${esc(it.flight)} ad <span class="text-muted">(GEN or GPG)</span>` : it.cpl ? copyable(it.cpl) : '<span class="text-danger">?</span>'}</td>
               <td class="mono nowrap">${U.fmtHMS(it.runtime)}</td><td>${cues}</td></tr>`
           })
           .join('')

@@ -219,7 +219,23 @@ class CokeChevyMarquee(unittest.TestCase):
         self.assertEqual(only(rows, role="COKE"), [])
         self.assertTrue(any("Coke flight 11" in a for a in alerts))
 
-    def test_gpg_flight_needs_titles_from_the_printout(self):
+    def test_a_replaced_coke_flight_runs_until_the_next_one_starts_then_goes_quiet(self):
+        from datetime import date
+        listed = {12: ("2026-12-04", "2026-12-31")}
+        wed, fri = date(2026, 12, 2), date(2026, 12, 4)
+        # never seen on the Printout: the flight just before runs through the day before, older ones are ignored
+        self.assertEqual(ta.coke_window({}, 11, listed, {10, 11, 12}, wed), ("", "2026-12-03"))
+        self.assertEqual(ta.coke_window({}, 10, listed, {10, 11, 12}, wed), "")
+        self.assertEqual(ta.coke_window({}, 11, listed, {11, 12}, fri), "")
+        # remembered dates are used when it was seen before
+        S = {"coke_flights": {"11": ["2026-10-30", "2026-12-03"]}}
+        self.assertEqual(ta.coke_window(S, 11, listed, {11, 12}, wed), ("2026-10-30", "2026-12-03"))
+        self.assertEqual(ta.coke_window(S, 11, listed, {11, 12}, fri), "")
+        # a newer flight that has not been typed in yet is still reported
+        self.assertIsNone(ta.coke_window({}, 13, listed, {12, 13}, wed))
+        self.assertIsNone(ta.coke_window({}, 12, {}, {12}, wed))
+
+    def test_gpg_rows_only_with_a_titles_line_and_no_nagging_without(self):
         def m(inst):
             for fmt in "SF":
                 inst["KO60-FLT12-GPG_ADV_%s_EN-XX_US_51_2K_KO_20261201_CC_IOP_OV" % fmt] = {
@@ -228,7 +244,7 @@ class CokeChevyMarquee(unittest.TestCase):
         p[0] = ["2026 Coke Flight 11", "10/30 - 12/3", "", ""]
         p = [["Coke Flight 12", "12/4 - 1/7", "", ""]] + p
         rows, alerts = build(m, printout=p)
-        self.assertTrue(any("GPG TITLES" in a for a in alerts))
+        self.assertFalse(any("GPG" in a for a in alerts))
         self.assertEqual(only(rows, role="COKE", notes="GPG flight 12"), [])
         rows, alerts = build(m, printout=p + [["GPG TITLES: Hexed, The Cat in the Hat", "", "", ""]])
         gpg = only(rows, role="COKE", notes="GPG flight 12")
