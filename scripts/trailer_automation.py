@@ -2422,6 +2422,27 @@ def parse_printout(lines, t):
     return out
 
 
+def coke_window(S, fl, listed, on_servers, t):
+    """Dates of a Coke flight that is no longer on the Printout. Flights never overlap, so typing the next one replaces
+    the old line, which can happen days before the new one starts. Returns (start, end), "" for a flight that is over
+    (nothing to write or report), or None when there is no way to date it."""
+    earlier = bool(listed) and fl < min(listed)
+    cutoff = ""                                            # the day before the oldest listed flight starts
+    if earlier:
+        cutoff = (date.fromisoformat(listed[min(listed)][0]) - timedelta(days=1)).isoformat()
+    seen = S.get("coke_flights", {}).get(str(fl))
+    if seen:
+        start, end = seen
+        end = min(end, cutoff) if cutoff else end
+    elif earlier:
+        if fl != max(n for n in on_servers if n < min(listed)):
+            return ""                                      # older than the one just replaced
+        start, end = "", cutoff
+    else:
+        return None
+    return (start, end) if end >= t.isoformat() else ""
+
+
 def _ratings_list(text):
     """'G,PG,PG-13' -> ['G','PG','PG-13'].  'All' or '' -> None (None means every rating)."""
     txt = (text or "").strip()
@@ -2552,6 +2573,9 @@ def playlist_data(S, plan, printout, lookup, t=None, printout_ok=True):
 
     # ---- everything that is an ad ----
     flights, gpg = printout["coke"], printout["gpg_titles"]
+    if printout_ok:
+        S.setdefault("coke_flights", {}).update({str(n): list(r) for n, r in flights.items()})
+    coke_on_servers = {int(m.group("flight")) for m in map(_PD_COKE_RE.match, inst) if m}
     for name in sorted(inst):
         d = inst[name]
         if _PD_FEATURE_RE.match(name):
@@ -2578,11 +2602,12 @@ def playlist_data(S, plan, printout, lookup, t=None, printout_ok=True):
         if mk:
             fl, kind = int(mk.group("flight")), mk.group("kind").upper()
             fmt = "SCOPE" if mk.group("fmt").upper() == "S" else "FLAT"
-            if fl not in flights:
-                if printout_ok:
-                    alerts.append("Playlist Data: Coke flight %d (%s) has no dates on the Printout, row not written" % (fl, name))
+            window = flights.get(fl) or coke_window(S, fl, flights, coke_on_servers, t)
+            if window is None and printout_ok:
+                alerts.append("Playlist Data: Coke flight %d (%s) has no dates on the Printout, row not written" % (fl, name))
+            if not window:
                 continue
-            start, end = flights[fl]
+            start, end = window
             if kind == "GEN":
                 rows.append(_pd_row("COKE", fmt, "", "", "ALL", "", start, end, name, need_runtime(name)))
             elif not gpg:
