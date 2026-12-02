@@ -44,8 +44,8 @@
     defaultRatingCardSec: 6, // only used if the sheet has no RATING_CARD row
     toleranceSec: 0.5,
     screens: {
-      1: { name: 'Cinema 1', ip: '10.0.0.187' },
-      2: { name: 'Cinema 2', ip: '10.0.0.188' },
+      1: { name: 'Cinema 1', ip: '10.0.0.187', kdm: 'B15262' }, // kdm = the GDC server serial keys are made for
+      2: { name: 'Cinema 2', ip: '10.0.0.188', kdm: 'B15074' },
     },
     names: { blackStart: 'Black MOS 1min', blackEnd: 'Black MOS 5sec' },
   }
@@ -164,33 +164,34 @@
    */
   const KDM_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/ // theatre local time, so plain string compare works
 
-  // Every show needs a key for that exact CPL that is valid from the feature's start to its end, on both servers
-  // (screens can be swapped, and which server serial is which screen is not known here).
+  // Every show needs a key for that exact CPL, made for the server of the screen it plays on (after any theatre swap),
+  // and valid from the feature's start to its end.
   function checkKeys(ctx, cfg, days, flag) {
     if (!ctx.kdmListed) return
-    const servers = Object.keys(cfg.screens).length
     const stamp = (day, sec) => `${addDays(day, Math.floor(sec / 86400))} ${fmtClock(sec % 86400).slice(0, 5)}`
     const found = new Map()
     for (const dp of days) {
       for (const s of dp.shows) {
         const cpl = s.film.feature.cpl.toLowerCase()
-        const mine = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
+        const screen = cfg.screens[s.screen]
+        const all = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
+        const mine = all.filter((k) => k.server === screen.kdm)
         const from = stamp(dp.day, s.featureStart)
         const to = stamp(dp.day, Math.ceil(s.featureEnd))
-        const good = [...new Set(mine.filter((k) => k.from <= from && k.to >= to).map((k) => k.server))]
-        if (good.length >= servers) continue
-        let level = 'error'
+        const covers = (k) => k.from <= from && k.to >= to
+        if (mine.some(covers)) continue
+        const level = 'error'
+        const where = `${screen.name} (${screen.kdm})`
         let text
-        if (good.length) {
-          level = 'warn'
-          text = `Only server ${good.join(', ')} has a valid key, check that it covers the screen being used`
-        } else if (mine.length) {
+        if (mine.length) {
           const windows = [...new Set(mine.map((k) => `${k.from} to ${k.to}`))].sort()
-          text = `No valid key for the feature at these times (keys on file run ${windows.join(', ')})`
+          text = `No valid key for ${where} at these times (keys on file run ${windows.join(', ')})`
+        } else if (all.some(covers)) {
+          text = `No key for ${where}, only the other server has a valid one`
         } else {
           const slug = cpl.split('_')[0]
-          const other = ctx.kdms.some((k) => k.cpl.toLowerCase().split('_')[0] === slug)
-          text = `No key for ${s.film.feature.cpl}` + (other ? ' (there are keys for a different version of this film)' : '')
+          const other = ctx.kdms.some((k) => k.cpl.toLowerCase() !== cpl && k.cpl.toLowerCase().split('_')[0] === slug)
+          text = `No key for ${s.film.feature.cpl} on ${where}` + (other ? ' (there are keys for a different version of this film)' : '')
         }
         const id = `${s.pl.name}|${text}`
         if (!found.has(id)) found.set(id, { level, text, pl: s.pl, shows: [] })

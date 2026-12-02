@@ -37,7 +37,7 @@ test('a feature without a valid key is flagged', () => {
     return PB.buildPlan(ctx, { films: [film] }).flags.filter((f) => /key/i.test(f.text))
   }
   const marker = row({ role: 'KDM', cpl_name: '(key list)' })
-  const both = (from, to) => [marker, key('LONG_FTR', 'B1', from, to), key('LONG_FTR', 'B2', from, to)]
+  const both = (from, to) => [marker, key('LONG_FTR', 'B15262', from, to), key('LONG_FTR', 'B15074', from, to)]
 
   assert.equal(run([]).length, 0, 'sheet without a key list stays quiet')
   assert.equal(run(both('2026-11-27 00:00', '2026-12-04 02:00')).length, 0)
@@ -52,11 +52,13 @@ test('a feature without a valid key is flagged', () => {
   assert.equal(short[0].level, 'error')
   assert.doesNotMatch(short[0].text, /Nov 27/)
 
-  const one = run([marker, key('LONG_FTR', 'B1', '2026-11-27 00:00', '2026-12-04 02:00')])
-  assert.equal(one[0].level, 'warn')
-  assert.match(one[0].text, /Only server B1/)
+  // slot S1 is Cinema 1 (B15262), so only that server's key counts
+  assert.equal(run([marker, key('LONG_FTR', 'B15262', '2026-11-27 00:00', '2026-12-04 02:00')]).length, 0)
+  const wrong = run([marker, key('LONG_FTR', 'B15074', '2026-11-27 00:00', '2026-12-04 02:00')])
+  assert.equal(wrong[0].level, 'error')
+  assert.match(wrong[0].text, /Cinema 1 \(B15262\), only the other server/)
 
-  assert.match(run([marker, key('LONG_FTR-3D_X', 'B1', '2026-11-27 00:00', '2026-12-04 02:00'), key('LONG_OTHER', 'B1', '2026-11-27 00:00', '2026-12-04 02:00')])[0].text, /different version/)
+  assert.match(run([marker, key('LONG_FTR-3D_X', 'B15262', '2026-11-27 00:00', '2026-12-04 02:00'), key('LONG_OTHER', 'B15262', '2026-11-27 00:00', '2026-12-04 02:00')])[0].text, /different version/)
 })
 
 test('SV week numbering resets with the calendar year', () => {
