@@ -315,6 +315,23 @@ class CokeChevyMarquee(unittest.TestCase):
                          ("FLAT", "ALL", "2026-11-26", "2026-12-27", "120.083", "Josephine"))
         self.assertFalse(any("active at the same time" in a for a in alerts), alerts)
 
+    def test_late_marquee_named_by_asset_id_is_found_from_the_printout(self):
+        printout = PRINTOUT + [["Geico ( .532 & .533)", "11/26 - 12/27", "Late Marquee", "All Ratings (not Josephine)"]]
+        names = {"MAR.GEI.1126.532_geicohol120_flat": "advertisement", "TRL.GEI.1126.533_geicohol120_scope": "trailer"}
+
+        def add(inst):
+            for i, (n, kind) in enumerate(names.items()):
+                inst[n] = {"hosts": {"Projector 1"}, "kind": kind, "cpls": {"geico%d" % i},
+                           "dur": {"Projector 1": 120.0}, "ffec": {}}
+
+        rows, _ = build(add, printout=printout, when=date(2026, 12, 3))
+        got = {r["cpl_name"]: r for r in rows if r["cpl_name"] in names}
+        self.assertEqual({(r["role"], r["format"]) for r in got.values()}, {("MARQUEE", "FLAT"), ("MARQUEE", "SCOPE")})
+        for r in got.values():
+            self.assertEqual((r["start_date"], r["end_date"], r["rating"], r["except_titles"]),
+                             ("2026-11-26", "2026-12-27", "ALL", "Josephine"))
+        self.assertTrue(only(rows, role="CHEVY"))
+
     def test_two_marquee_ads_on_the_same_days_alert(self):
         def m(inst):
             inst["google-mb-marquee-flat2"] = {"hosts": {"Projector 1"}, "kind": "Advertisement", "cpls": {"q"}, "dur": {"Projector 1": 60.0}, "ffec": {}}
