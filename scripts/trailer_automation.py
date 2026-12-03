@@ -2327,6 +2327,7 @@ _PD_FEATURE_RE = re.compile(r"^(?P<slug>[^_]+)_FTR(?:-[^_]*)?_", re.I)
 _PD_SV_RE = re.compile(r"^Fb-SV\s+(?:(?P<title>.+?)\s+)?(?P<pos>early|late)-(?P<rating>G|PG13|PG|R)\s+(?P<ymd>\d{8})$", re.I)
 _PD_COKE_RE = re.compile(r"^KO\d+-FLT(?P<flight>\d+)-(?P<kind>GEN|GPG)_ADV_(?P<fmt>[SF])_", re.I)
 _PD_CHEVY_RE = re.compile(r"^TRL\.[A-Z]{3}\.\d{4}\.(?P<num>\d+)_.*_(?P<fmt>flat|scope)$", re.I)
+_PD_ASSET_RE = re.compile(r"^(?P<prefix>MAR|TRL)\.[A-Z0-9]+\.\d{3,4}\.(?P<num>\d+)(?!\d).*?(?<![a-z])(?P<fmt>flat|scope|[fs])(?![a-z])", re.I)
 _PD_PRESHOW_RE = re.compile(r"^DeSimone_PreShow_\d{4}_(?P<fmt>flat|scope)_dcp$", re.I)
 _PD_CARD_RE = re.compile(r"^(?P<rating>G|PG|PG-13|R)_RTG_(?P<fmt>[FS])_", re.I)
 _PD_RANGE_RE = re.compile(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\s*(?:-|–|—|to|through|thru)\s*(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", re.I)
@@ -2416,9 +2417,13 @@ def parse_printout(lines, t):
             rng = parse_month_day_range(cells[1] if len(cells) > 1 else "", t)
             nums = re.findall(r"\.(\d{2,4})\b", cells[0])
             if rng and nums:
+                rat = cells[3] if len(cells) > 3 else ""
+                skip = re.search(r"\(\s*(?:not|except)\s+([^)]+)\)", rat, re.I)
                 out["specials"].append({"brand": cells[0].split("(")[0].strip(), "nums": set(nums), "start": rng[0],
                                         "end": rng[1], "position": (cells[2] if len(cells) > 2 else "").lower(),
-                                        "ratings": cells[3] if len(cells) > 3 else "", "exclude": [], "src": "printout"})
+                                        "ratings": re.sub(r"\([^)]*\)", "", rat).strip(), "src": "printout",
+                                        "exclude": [x.strip() for x in re.split(r"\s*(?:,|&|\band\b)\s*", skip.group(1)) if x.strip()]
+                                        if skip else []})
     return out
 
 
@@ -2614,6 +2619,20 @@ def playlist_data(S, plan, printout, lookup, t=None, printout_ok=True):
                 rt = need_runtime(name)
                 for title in gpg:
                     rows.append(_pd_row("COKE", fmt, "", "", "G,PG", "", start, end, name, rt, only=title, notes="GPG flight %d" % fl))
+            continue
+        # special ads named by asset id. The campaign's position says where it plays, whatever the server calls the package
+        mid = _PD_ASSET_RE.match(name)
+        mw = _window_for_num(wins, mid.group("num")) if mid else None
+        late = bool(mid) and ("marquee" in mw["position"] if mw and mw["position"] else mid.group("prefix").upper() == "MAR")
+        if late:
+            if not mw:
+                if printout_ok:
+                    alerts.append("Playlist Data: no campaign dates found for the marquee ad %s, row not written" % name)
+                continue
+            rl = _ratings_list(mw["ratings"])
+            rows.append(_pd_row("MARQUEE", "SCOPE" if mid.group("fmt").lower().startswith("s") else "FLAT", "", "",
+                                ",".join(rl) if rl else "ALL", "", mw["start"], mw["end"], name, need_runtime(name),
+                                exc=", ".join(mw["exclude"])))
             continue
         mc = _PD_CHEVY_RE.match(name)
         if mc:
