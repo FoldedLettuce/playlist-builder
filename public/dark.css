@@ -1,0 +1,113 @@
+/* Dark theme on top of Bootstrap 4.3. Light is plain Bootstrap. Screen only, so printing stays light. */
+@media screen {
+  html[data-theme="dark"] {
+    color-scheme: dark
+  }
+  html[data-theme="dark"] body {
+    background: #12151a;
+    color: #dee2e6
+  }
+  html[data-theme="dark"] .card, html[data-theme="dark"] .bg-white, html[data-theme="dark"] .film-row {
+    background-color: #1c2128 !important;
+    color: #dee2e6
+  }
+  html[data-theme="dark"] .card, html[data-theme="dark"] .border, html[data-theme="dark"] .card-header, html[data-theme="dark"] .card-footer {
+    border-color: #373e47 !important
+  }
+  html[data-theme="dark"] .film-row {
+    border-left-color: #007bff !important
+  }
+  html[data-theme="dark"] .card-header {
+    background-color: #252b33
+  }
+  html[data-theme="dark"] .bg-dark {
+    background-color: #090b0e !important
+  }
+  html[data-theme="dark"] .table {
+    color: #dee2e6
+  }
+  html[data-theme="dark"] .table-bordered, html[data-theme="dark"] .table td, html[data-theme="dark"] .table th {
+    border-color: #373e47
+  }
+  html[data-theme="dark"] .table .thead-light th {
+    background-color: #2a313a;
+    color: #dee2e6;
+    border-color: #373e47
+  }
+  html[data-theme="dark"] .table-primary, html[data-theme="dark"] .table-primary > td {
+    background-color: #173a5e;
+    border-color: #2b5580
+  }
+  html[data-theme="dark"] .text-muted {
+    color: #959fab !important
+  }
+  html[data-theme="dark"] a {
+    color: #6cb2ff
+  }
+  html[data-theme="dark"] a.btn-outline-secondary {
+    color: #adb5bd
+  }
+  html[data-theme="dark"] a.btn-outline-secondary:hover {
+    color: #fff
+  }
+  html[data-theme="dark"] .form-control, html[data-theme="dark"] .custom-select, html[data-theme="dark"] .input-group-text {
+    background-color: #12151a;
+    color: #dee2e6;
+    border-color: #495057
+  }
+  html[data-theme="dark"] .custom-select {
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' width='4' height='5' viewBox='0 0 4 5'%3e%3cpath fill='%23adb5bd' d='M2 0L0 2h4zm0 5L0 3h4z'/%3e%3c/svg%3e"); background-repeat: no-repeat; background-position: right .75rem center; background-size: 8px 10px
+  }
+  html[data-theme="dark"] .input-group-text {
+    background-color: #2a313a
+  }
+  html[data-theme="dark"] .form-control:disabled {
+    background-color: #2a313a
+  }
+  html[data-theme="dark"] .badge-dark {
+    background-color: #4b5563
+  }
+  html[data-theme="dark"] .alert-warning {
+    background-color: #3a2f0b;
+    border-color: #6b5710;
+    color: #ffe08a
+  }
+  html[data-theme="dark"] .alert-danger {
+    background-color: #3d161a;
+    border-color: #7a2a32;
+    color: #ffb3ba
+  }
+  html[data-theme="dark"] .alert-success {
+    background-color: #12331f;
+    border-color: #1f5c37;
+    color: #a6e9bd
+  }
+  html[data-theme="dark"] .status-ok {
+    color: #4cd471
+  }
+  html[data-theme="dark"] .status-bad, html[data-theme="dark"] .text-danger {
+    color: #ff7b86 !important
+  }
+  html[data-theme="dark"] .status-tight {
+    color: #f0c14b
+  }
+  html[data-theme="dark"] .copy:hover, html[data-theme="dark"] tr.plan-row:hover {
+    background: #4a3f14
+  }
+  html[data-theme="dark"] .copy.copied {
+    background: #1f5c37
+  }
+  html[data-theme="dark"] hr {
+    border-top-color: #373e47
+  }
+  html[data-theme="dark"] pre, html[data-theme="dark"] code {
+    color: #e6a8c8
+  }
+}
+
+.theme-float {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1030;
+}
