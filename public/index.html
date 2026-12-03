@@ -27,12 +27,15 @@
     .x-btn:hover { color: #dc3545; }
     .nowrap { white-space: nowrap; }
   </style>
+  <link rel="stylesheet" href="dark.css">
+  <script src="theme.js"></script>
 </head>
 <body>
 <nav class="navbar navbar-dark bg-dark mb-3">
   <span class="navbar-brand mb-0 h1">Playlist &amp; Schedule Builder</span>
   <span class="text-light small" id="dataStatus"></span>
-  <button class="btn btn-sm btn-outline-light" id="refreshBtn">&#8635; Refresh sheet</button>
+  <div><button type="button" class="btn btn-sm btn-outline-light mr-2" id="themeBtn">&#9728; Light</button>
+  <button class="btn btn-sm btn-outline-light" id="refreshBtn">&#8635; Refresh sheet</button></div>
 </nav>
 
 <div class="container-fluid" style="max-width:1280px">
