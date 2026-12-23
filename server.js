@@ -242,6 +242,7 @@ app.get('/api/recent', (req, res) => {
           trailers: (pl.items || [])
             .filter((it) => it.kind === 'trailer' && it.cpl)
             .map((it) => ({ key: str(it.trailerKey, 200), cpl: str(it.cpl, 300), label: str(it.label, 200) })),
+          removed: (pl.removed || []).map((x) => str(x.slot, 40)),
           extras: (pl.items || [])
             .filter((it) => it.kind === 'extra')
             .map((it) => ({ label: str(it.label, 200), cpl: str(it.cpl, 300), runtime: Number(it.runtimeSec) || 0, where: str(it.where, 20) })),

@@ -99,6 +99,14 @@ class Header(unittest.TestCase):
         tab = [t for t in pl["tabs"] if t["name"] == "Playlist Data"][0]
         self.assertEqual((tab["mode"], tab["plain"], tab["headers"]), ("replace", True, ta.PD_HEADER))
 
+    def test_trailer_in_a_playlist_is_not_on_the_delete_tab(self):
+        plan = {"inst": {}, "managed": {}, "downloads": [], "waiting": [], "deletes": {"Old_TLR-1": "28 days"}, "review": {},
+                "auto_ignored": {}, "status": {}, "film_of": None, "kept": {"Ice_TLR-1": ("Superseded", "in a playlist until 12/31")}}
+        tabs = {t["name"]: str(t["rows"]) for t in ta.build_payload(ta.new_state(), plan, [], {}, [])["tabs"]}
+        self.assertIn("Old_TLR-1", tabs["Delete"])
+        self.assertNotIn("Ice_TLR-1", tabs["Delete"])
+        self.assertIn("in a playlist until 12/31", tabs["Status"])
+
 
 class Features(unittest.TestCase):
     def test_three_features_with_format_rating_runtime_and_ffec(self):

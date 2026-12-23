@@ -140,7 +140,7 @@
     })
     document.getElementById('reopen').addEventListener('click', () => {
       try {
-        localStorage.setItem('pb-state-v1', JSON.stringify(d.input))
+        localStorage.setItem('pb-state-v1', JSON.stringify(Object.assign({}, d.input, { reopened: true }))) // keeps its own dates
       } catch (e) {}
       location.href = '/'
     })

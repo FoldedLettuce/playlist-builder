@@ -621,12 +621,14 @@
     }
     let b = best.built
     const full = b.trailers.length
+    const fullKeys = b.trailers.map((t) => t.key) // before any short on time cut
     const trim = seg.trim
     if (trim) {
       const keep = new Set(keepOrder(b.trailers, film, seg.start, extra.promo).slice(0, trim.keep))
       b = assemble(ctx, cfg, film, seg, b.trailers.filter((t) => keep.has(t)))
     }
-    b.edited = handPicked
+    b.edited = handPicked && !film.follows
+    b.fullKeys = fullKeys
     b.trimmed = trim ? { trailers: full - b.trailers.length, late: !!trim.dropLate } : null
     const w = b.warnings
     if (trim) {
@@ -668,6 +670,8 @@
     for (const s of segs) {
       // which ad period of its SV week is this? (0 => "SVW47", 1 => "SVW47.5", 2 => ".6" ...)
       const mon = mondayOf(s.start)
+      s.week = mon
+      s.film = filmForWeek(film, mon)
       const periods = []
       let prev = null
       for (let i = 0; i < 7; i++) {
@@ -685,7 +689,7 @@
       s.warnings = []
       const A = s.ads
       const w = (level, text) => s.warnings.push({ level, text })
-      const gone = film.removed
+      const gone = s.film.removed
       if (!A.early.ad && !gone.has('sv_early')) w('error', `No SV early ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
       if (!A.late.ad && !gone.has('sv_late')) w('error', `No SV late ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
       if (!A.coke.ad && !gone.has('coke')) w('warn', `No Coke ad found for ${fmtShortDate(s.start)}`)
@@ -723,9 +727,22 @@
         runtime: parseDur(x.runtime),
         where: EXTRA_SPOTS[x.where] ? x.where : 'after_feature',
       })),
+      // per SV week edits, keyed by that week's Monday: { trailerKeys, removed, canTrim }. They win over the film wide ones.
+      weeks: f.weeks || {},
       // hand edited lists and a set trailer count are your call, so they only get cut when you ask
       canTrim: f.canTrim != null ? !!f.canTrim : !Array.isArray(f.trailerKeys) && !f.trailerCount,
     }
+  }
+
+  /** The film as it applies to one SV week, with that week's edits on top. */
+  function filmForWeek(film, monday) {
+    const w = film.weeks[monday]
+    if (!w) return film
+    const o = Object.assign({}, film)
+    if (Array.isArray(w.trailerKeys)) o.trailerKeys = w.trailerKeys.slice()
+    if (w.removed) o.removed = new Set(w.removed.filter((x) => x !== 'feature'))
+    if (w.canTrim != null) o.canTrim = !!w.canTrim
+    return o
   }
 
   function buildPlan(ctx, input, cfgIn) {
@@ -768,7 +785,7 @@
     // A film showing in the theatre at the same rating or lower gets its trailer on this film's playlist, released or not.
     // It never goes the other way, a higher rated film's trailer is never put on a lower rated film.
     const makePlaylist = (film, seg) => {
-      const pl = buildSegmentPlaylist(ctx, cfg, film, seg)
+      const pl = buildSegmentPlaylist(ctx, cfg, seg.film, seg)
       pl.id = `${film.id}|${seg.start}`
       pl.film = film
       pl.title = film.title
@@ -781,6 +798,7 @@
       pl.rating = film.rating
       pl.screens = new Set()
       pl.seg = seg
+      pl.week = seg.week
       pl.shortOnTime = false
       seg.playlist = pl
     }
@@ -789,6 +807,10 @@
         seg.promo = films
           .filter((o) => o !== film && o.rank !== -1 && o.rank <= film.rank && o.start <= seg.end && o.end >= seg.start)
           .map((o) => o.title)
+        // an ad change splits an SV week (SVW47 and SVW47.5) but the trailers stay the same for the whole SV week
+        const prev = film.segments[film.segments.indexOf(seg) - 1]
+        if (prev && prev.week === seg.week && !Array.isArray(seg.film.trailerKeys) && prev.playlist.fullKeys.length)
+          seg.film = Object.assign({}, seg.film, { trailerKeys: prev.playlist.fullKeys, follows: true })
         makePlaylist(film, seg)
       }
     }
@@ -840,7 +862,7 @@
     // The feature time never moves, so a shorter preshow simply starts later and the gap in front of it grows.
     const nextCut = (s) => {
       const { pl } = s
-      if (!s.film.canTrim) return null
+      if (!pl.seg.film.canTrim) return null
       const n = pl.trailers.length
       const dropLate = !!(pl.seg.trim && pl.seg.trim.dropLate)
       if (n > 1) return { keep: n - 1, dropLate }
@@ -1041,9 +1063,9 @@
     if (n === 3) return [['S1', 'S3'], ['S2'], ['S4']]
     return [['S1'], ['S2'], ['S3'], ['S4']]
   }
-  // the next Friday strictly after today (new films open Fridays, runs go Friday through Thursday)
+  // the upcoming Friday, or today when today is a Friday (new films open Fridays, runs go Friday through Thursday)
   function nextFriday(today) {
-    return addDays(today, ((5 - dow(today) + 6) % 7) + 1)
+    return addDays(today, (5 - dow(today) + 7) % 7)
   }
   // Changing a start date sets the end to the first Thursday after it (theatre weeks run Friday to Thursday),
   // but never past the longest run allowed, so a Thursday start ends on the Wednesday.
@@ -1080,8 +1102,8 @@
     }
   }
 
-  function defaultDates(feature, today) {
-    const start = feature.openDate && feature.openDate > today ? feature.openDate : nextFriday(today)
+  function defaultDates(today) {
+    const start = nextFriday(today)
     return { start, end: addDays(start, 6) }
   }
 

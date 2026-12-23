@@ -32,12 +32,44 @@
     } catch (e) {}
   }
   function newFilm() {
-    // removed: slots taken out by hand. extras: clips added by hand (null = whatever the earlier run had). forceTrim: you asked for the short on time cuts on a hand edited list
-    // trailerMode: '' = reuse the earlier run's trailers when there is one, 'auto' = fresh automatic picks, 'custom' = your own list (trailerKeys)
-    return { id: 'f' + idSeq++, featureKey: '', start: '', end: '', datesTouched: false, endTouched: false, slots: [], ratingOverride: '', trailerCount: 0, exclude: [], trailerKeys: null, trailerMode: '', removed: [], extras: null, forceTrim: false }
+    // weeks: your edits per SV week, keyed by its Monday: { mode, trailerKeys, removed, forceTrim }
+    //   mode 'custom' = your own list, 'auto' = fresh automatic picks, no entry = reuse the saved playlist of that same SV week when there is one
+    //   removed = slots taken out by hand, forceTrim = you asked for the short on time cuts on a hand edited list
+    // extras: clips added by hand, on every playlist of the run (null = whatever the earlier run had)
+    return { id: 'f' + idSeq++, featureKey: '', start: '', end: '', endTouched: false, slots: [], ratingOverride: '', trailerCount: 0, exclude: [], weeks: {}, extras: null }
   }
   function newCalc() {
     return { showtime: '15:30', min: '', sec: '', featureKey: '', pauses: '', after: '' }
+  }
+  const mondaysOf = (f) => (f.start && f.end && f.start <= f.end ? [...new Set(U.dateRange(f.start, f.end).map(U.mondayOf))] : [])
+  // The page always opens on the upcoming Friday through Thursday. Dates you typed stay until that default week moves on.
+  // A plan opened from the admin page keeps its own dates.
+  function rollWeek() {
+    const d = PB.defaultDates(todayISO())
+    const keep = state.reopened || state.week === d.start
+    state.week = d.start
+    delete state.reopened
+    for (const f of state.films) {
+      if (!f.weeks) {
+        // made before edits were kept per SV week
+        f.weeks = {}
+        if (f.trailerMode === 'custom' && Array.isArray(f.trailerKeys)) mondaysOf(f).forEach((m) => (f.weeks[m] = { mode: 'custom', trailerKeys: f.trailerKeys, removed: f.removed || [] }))
+      }
+      if (!keep || !f.start || !f.end) {
+        f.start = d.start
+        f.end = d.end
+        f.endTouched = false
+      }
+    }
+  }
+  // The top film sets the dates for everybody. Changing any other film only changes that one.
+  function syncDates(f) {
+    if (f !== state.films[0]) return
+    for (const o of state.films) {
+      o.start = f.start
+      o.end = f.end
+      o.endTouched = f.endTouched
+    }
   }
   function applyDefaultSlots() {
     if (state.slotsTouched) return
@@ -73,6 +105,7 @@
       await loadRecent()
       document.getElementById('dataStatus').textContent =
         `${meta.source === 'sample' ? 'SAMPLE data' : 'Sheet'} · ${ctx.features.length} features · ${ctx.trailers.length} trailers · loaded ${new Date(meta.fetchedAt).toLocaleTimeString()}`
+      rollWeek()
       applyDefaultSlots() // a fresh browser starts with the default showtimes picked
       // drop selections that vanished from the sheet
       state.films.forEach((f) => {
@@ -96,16 +129,17 @@
   }
 
   /* ------------------------------------------------------ trailer memory */
-  // The saved run of the same film that ended just before this one starts (a held over film). Its trailers become the default.
-  function earlierRun(f) {
+  // The saved playlist of the same film that ended just before this run starts (a held over film).
+  // With a Monday it has to be a playlist of that same SV week, so an SVW playlist never changes trailers halfway through its week.
+  function earlierRun(f, monday) {
     const feat = ctx.features.find((x) => x.key === f.featureKey)
     if (!feat || !f.start || !recent.length) return null
     return recent
-      .filter((p) => U.normTitle(p.title) === U.normTitle(feat.title) && p.start < f.start && p.end < f.start && U.daysBetween(p.end, f.start) <= 7)
+      .filter((p) => U.normTitle(p.title) === U.normTitle(feat.title) && p.end < f.start && U.daysBetween(p.end, f.start) <= 7 && (!monday || U.mondayOf(p.start) === monday))
       .sort((a, b) => b.end.localeCompare(a.end) || b.planId - a.planId)[0]
   }
-  function inheritedTrailers(f) {
-    const same = earlierRun(f)
+  function inheritedWeek(f, monday) {
+    const same = earlierRun(f, monday)
     if (!same) return null
     const keys = []
     for (const t of same.trailers) {
@@ -114,7 +148,7 @@
         ctx.trailers.find((x) => (x.scope && x.scope.cpl === t.cpl) || (x.flat && x.flat.cpl === t.cpl))
       if (m && !keys.includes(m.key)) keys.push(m.key)
     }
-    return keys.length ? { keys, planId: same.planId, end: same.end } : null
+    return keys.length || !same.trailers.length ? { keys, removed: same.removed || [], planId: same.planId, end: same.end } : null
   }
   // Clips added by hand. A held over film keeps the ones from its earlier run until you change them.
   function extrasOf(f) {
@@ -122,14 +156,13 @@
     const run = earlierRun(f)
     return ((run && run.extras) || []).map((x, i) => Object.assign({ id: 'h' + i }, x))
   }
-  // Which trailers a film uses right now: your own list, the earlier run's list, or the automatic pick (keys = null)
-  function trailerSource(f) {
-    if (f.trailerMode === 'custom' && Array.isArray(f.trailerKeys)) return { source: 'custom', keys: f.trailerKeys }
-    if (f.trailerMode !== 'auto') {
-      const h = inheritedTrailers(f)
-      if (h) return { source: 'history', keys: h.keys, from: h }
-    }
-    return { source: 'auto', keys: null }
+  // What one SV week of a film uses right now: your own list, that week's saved playlist, or the automatic pick (keys = null)
+  function weekSource(f, monday) {
+    const w = f.weeks[monday] || {}
+    if (w.mode === 'custom') return { source: 'custom', keys: w.trailerKeys, removed: w.removed || [], canTrim: !!w.forceTrim }
+    const h = inheritedWeek(f, monday)
+    if (h && w.mode !== 'auto') return { source: 'history', keys: h.keys, removed: h.removed, canTrim: true, from: h }
+    return { source: 'auto', keys: null, removed: [], canTrim: !f.trailerCount, from: h }
   }
 
   /* --------------------------------------------------------------- render */
@@ -139,9 +172,13 @@
     const input = {
       slots: state.slots,
       films: state.films.map((f) => {
-        const ts = f.featureKey ? trailerSource(f) : { keys: null }
-        return { id: f.id, featureKey: f.featureKey, start: f.start, end: f.end, slots: f.slots, ratingOverride: f.ratingOverride, trailerCount: ts.keys ? 0 : f.trailerCount, exclude: ts.keys ? [] : f.exclude, trailerKeys: ts.keys,
-          removed: f.removed || [], extras: f.featureKey ? extrasOf(f) : [], canTrim: !!f.forceTrim || (ts.source !== 'custom' && !(ts.source === 'auto' && f.trailerCount)) }
+        const weeks = {}
+        if (f.featureKey)
+          mondaysOf(f).forEach((m) => {
+            const w = weekSource(f, m)
+            weeks[m] = { trailerKeys: w.keys, removed: w.removed, canTrim: w.canTrim }
+          })
+        return { id: f.id, featureKey: f.featureKey, start: f.start, end: f.end, slots: f.slots, ratingOverride: f.ratingOverride, trailerCount: f.trailerCount, exclude: f.exclude, weeks, extras: f.featureKey ? extrasOf(f) : [] }
       }),
     }
     let plan
@@ -179,7 +216,7 @@
     return `<div class="d-flex align-items-center mb-3">
       <input class="form-control form-control-sm mr-2" style="max-width:320px" id="noteBox" placeholder="Optional note for the history" value="${esc(noteText)}">
       <button class="btn btn-sm btn-success" data-act="save" ${can ? '' : 'disabled title="Saving is off while using sample data"'}>&#128190; Save this plan</button>
-      <span class="ml-3 small" id="saveMsg">${saveMsg}</span></div>`
+      <span class="ml-3 small" id="saveMsg">${saveMsg || '<span class="text-muted">Save it once it is final. That keeps its trailers off the delete list and carries them over next week.</span>'}</span></div>`
   }
 
   function planLabel(plan) {
@@ -255,7 +292,6 @@
               ${state.films.length > 1 ? `<a href="#" class="ml-2 x-btn" data-act="remove" data-film="${f.id}" title="Remove film">&#10005;</a>` : ''}
             </div>
           </div>
-          ${trailerBanner(f)}
           ${f.exclude.length ? `<div class="small text-muted">Skipping trailers: ${f.exclude.map((k) => esc((ctx.trailers.find((t) => t.key === k) || {}).title || k)).join(', ')} <a href="#" data-act="unexclude" data-film="${f.id}">(undo)</a></div>` : ''}
         </div>`
       })
@@ -274,14 +310,13 @@
     </div></div>`
   }
 
-  function trailerBanner(f) {
-    if (!f.featureKey) return ''
-    const ts = trailerSource(f)
-    const link = (act, text) => `<a href="#" data-act="${act}" data-film="${f.id}">${text}</a>`
-    if (ts.source === 'history')
-      return `<div class="small text-muted">&#128279; Same ${ts.keys.length} trailers as the earlier run that ended ${dayLabel(ts.from.end)} (saved plan #${ts.from.planId}). Swap any of them in the playlist below, or ${link('freshtrailers', 'pick fresh ones instead')}.</div>`
-    if (ts.source === 'custom') return `<div class="small text-muted">&#9998; Edited by hand, so nothing gets swapped or refilled for you. ${link('autotrailers', 'Back to automatic')}</div>`
-    if (f.trailerMode === 'auto' && inheritedTrailers(f)) return `<div class="small text-muted">Fresh automatic picks. ${link('usehistory', 'Reuse the earlier run\'s trailers')}</div>`
+  function trailerBanner(pl) {
+    const ws = weekSource(filmOf(pl.film.id), pl.week)
+    const link = (act, text) => `<a href="#" data-act="${act}" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">${text}</a>`
+    const line = (html) => `<div class="small text-muted mb-1">${html}</div>`
+    if (ws.source === 'history') return line(`&#128279; Same SV week as saved plan #${ws.from.planId}, so it keeps those trailers and you can reuse that playlist. ${link('freshtrailers', 'Pick fresh ones instead')}`)
+    if (ws.source === 'custom') return line(`&#9998; Edited by hand, so nothing gets swapped or refilled for you. ${link('resetweek', 'Undo my edits')}`)
+    if (ws.from) return line(`Fresh automatic picks. ${link('resetweek', `Reuse the trailers from saved plan #${ws.from.planId}`)}`)
     return ''
   }
 
@@ -407,12 +442,13 @@
           </summary>
           <div class="card-body p-2">
             ${warns.map((w) => `<div class="small ${w.level === 'error' ? 'text-danger' : 'text-warning'}">&#9888; ${esc(w.text)}</div>`).join('')}
+            ${trailerBanner(pl)}
             <div class="small text-muted mb-1">Build it on: ${pl.screenList.map((n) => `<a href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">${scr(n)} (${CFG.screens[n].ip})</a>`).join(' and ')}. Click a name to copy it.</div>
             <div class="table-responsive"><table class="table table-sm table-bordered bg-white mb-0">
               <thead class="thead-light"><tr><th>#</th><th>Starts at</th><th>Clip</th><th>CPL / package name</th><th>Length</th><th>Cues to add</th></tr></thead>
               <tbody>${rows}</tbody></table></div>
             ${pl.removed.length ? `<div class="small mt-2">Taken out: ${pl.removed.map((x) => `${esc(x.label)}${x.auto ? ' <span class="text-muted">(short on time)</span>' : ''} <a href="#" data-act="putback" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-slot="${x.slot}">put back</a>`).join(' · ')}</div>` : ''}
-            ${pl.shortOnTime && !pl.trimmed && pl.edited ? `<div class="small mt-2 text-warning">Short on time, but this one is edited by hand so nothing was cut. <a href="#" data-act="trimnow" data-film="${pl.film.id}">Cut it down for me</a></div>` : ''}
+            ${pl.shortOnTime && !pl.trimmed && pl.edited ? `<div class="small mt-2 text-warning">Short on time, but this one is edited by hand so nothing was cut. <a href="#" data-act="trimnow" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">Cut it down for me</a></div>` : ''}
             ${optHtml ? `<div class="mt-2"><select class="custom-select custom-select-sm w-auto" style="max-width:260px" data-act="addtrailer" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"><option value="">+ add a trailer…</option>${optHtml}</select></div>` : ''}
             <div class="addclip form-row align-items-end mt-2">
               <div class="col-md-5 mb-1"><label class="small mb-0">Add any clip (CPL name)</label><input class="form-control form-control-sm" data-x="cpl" list="cplList" placeholder="paste the CPL name or call it whatever"></div>
@@ -420,7 +456,7 @@
               <div class="col-auto mb-1"><label class="small mb-0">Where</label><select class="custom-select custom-select-sm" data-x="where">${Object.keys(PB.EXTRA_SPOTS).map((k) => `<option value="${k}" ${k === 'after_feature' ? 'selected' : ''}>${PB.EXTRA_SPOTS[k]}</option>`).join('')}</select></div>
               <div class="col-auto mb-1"><button type="button" class="btn btn-sm btn-outline-primary" data-act="addclip" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">+ Add</button></div>
               <div class="col-12 small text-danger" data-x="err"></div>
-              <div class="col-12 small text-muted">Edits here apply to every playlist of this film in this run. Added clips count at their length with no reframe pause, so use the same format as what plays around them.</div>
+              <div class="col-12 small text-muted">Swaps and deletes only change this SV week. Added clips go on every playlist of this film in this run and count at their length with no reframe pause, so use the same format as what plays around them.</div>
             </div>
           </div></details>`
       })
@@ -479,16 +515,22 @@
     const pl = lastPlan && lastPlan.playlists.find((p) => p.id === plId)
     return pl ? pl.trailers.map((t) => t.key) : []
   }
-  // Any edit locks the playlist in exactly as it looks right now, so nothing gets refilled or cut behind your back.
+  const playlistOf = (id) => lastPlan.playlists.find((p) => p.id === id)
+  // Any edit locks that SV week in exactly as it looks right now, so nothing gets refilled or cut behind your back.
   // An empty list stays empty.
-  function setTrailerList(f, keys, plId) {
-    const pl = lastPlan.playlists.find((p) => p.id === plId)
-    f.removed = [...new Set((f.removed || []).concat(pl ? pl.removed.map((x) => x.slot) : []))]
-    f.exclude = []
-    f.trailerCount = 0
-    f.trailerKeys = keys
-    f.trailerMode = 'custom'
-    f.forceTrim = false
+  function lockWeek(f, plId, keys) {
+    const pl = playlistOf(plId)
+    f.weeks[pl.week] = { mode: 'custom', trailerKeys: keys || playlistKeys(plId), removed: [...new Set(weekSource(f, pl.week).removed.concat(pl.removed.map((x) => x.slot)))], forceTrim: false }
+    return f.weeks[pl.week]
+  }
+  // for a change that hits every playlist of the film
+  function lockAll(f) {
+    const seen = new Set()
+    for (const pl of lastPlan.playlists) {
+      if (pl.film.id !== f.id || seen.has(pl.week)) continue
+      seen.add(pl.week)
+      lockWeek(f, pl.id)
+    }
   }
   function addClip(f, el) {
     const box = el.closest('.addclip')
@@ -503,7 +545,7 @@
     }
     const where = get('where').value
     // a clip before the feature changes the preshow, so lock the trailers first or the automatic pick would drop one to make room
-    if (where !== 'after_feature') setTrailerList(f, playlistKeys(el.dataset.pl), el.dataset.pl)
+    if (where !== 'after_feature') lockAll(f)
     f.extras = extrasOf(f).concat({ id: 'x' + idSeq++, label: 'Added clip', cpl: name, runtime, where })
     return true
   }
@@ -527,7 +569,8 @@
     saveMsg = ''
     const f = filmOf(el.dataset.film)
     if (act === 'addfilm') {
-      state.films.push(newFilm())
+      const top = state.films[0]
+      state.films.push(Object.assign(newFilm(), { start: top.start, end: top.end }))
       applyDefaultSlots()
     } else if (act === 'remove') {
       state.films = state.films.filter((x) => x.id !== el.dataset.film)
@@ -552,35 +595,32 @@
           }
         }
       }
-      f.datesTouched = true
       f.endTouched = true
+      syncDates(f)
     } else if (act === 'dropclip' && f) {
       const { slot, key, pl } = el.dataset
-      const extra = slot === 'extra' && extrasOf(f).find((x) => x.id === key)
-      if (!extra || extra.where !== 'after_feature') setTrailerList(f, playlistKeys(pl).filter((k) => slot !== 'trailer' || k !== key), pl)
-      if (extra) f.extras = extrasOf(f).filter((x) => x !== extra && x.id !== key)
-      else if (slot !== 'trailer') f.removed = [...new Set(f.removed.concat(slot))]
+      if (slot === 'extra') {
+        const extra = extrasOf(f).find((x) => x.id === key)
+        if (extra && extra.where !== 'after_feature') lockAll(f)
+        f.extras = extrasOf(f).filter((x) => x.id !== key)
+      } else if (slot === 'trailer') lockWeek(f, pl, playlistKeys(pl).filter((k) => k !== key))
+      else {
+        const w = lockWeek(f, pl)
+        w.removed = [...new Set(w.removed.concat(slot))]
+      }
     } else if (act === 'putback' && f) {
-      setTrailerList(f, playlistKeys(el.dataset.pl), el.dataset.pl)
-      f.removed = f.removed.filter((x) => x !== el.dataset.slot)
+      const w = lockWeek(f, el.dataset.pl)
+      w.removed = w.removed.filter((x) => x !== el.dataset.slot)
     } else if (act === 'addclip' && f) {
       if (!addClip(f, el)) return
     } else if (act === 'trimnow' && f) {
-      f.forceTrim = true
+      lockWeek(f, el.dataset.pl).forceTrim = true
     } else if (act === 'unexclude' && f) {
       f.exclude = []
     } else if (act === 'freshtrailers' && f) {
-      f.trailerMode = 'auto'
-      f.trailerKeys = null
-    } else if (act === 'autotrailers' && f) {
-      f.trailerMode = 'auto'
-      f.trailerKeys = null
-      f.exclude = []
-      f.removed = []
-      f.forceTrim = false
-    } else if (act === 'usehistory' && f) {
-      f.trailerMode = ''
-      f.trailerKeys = null
+      f.weeks[playlistOf(el.dataset.pl).week] = { mode: 'auto' }
+    } else if (act === 'resetweek' && f) {
+      delete f.weeks[playlistOf(el.dataset.pl).week]
     }
     render()
   })
@@ -594,41 +634,28 @@
     if (act === 'feature' && f) {
       f.featureKey = el.value
       f.exclude = []
-      f.trailerKeys = null
-      f.trailerMode = ''
-      f.removed = []
+      f.weeks = {}
       f.extras = null
-      f.forceTrim = false
       f.ratingOverride = ''
-      const feat = ctx.features.find((x) => x.key === el.value)
-      if (feat && !f.datesTouched) {
-        const d = PB.defaultDates(feat, todayISO())
-        f.start = d.start
-        f.end = d.end
-      }
     } else if (act === 'start' && f) {
       f.start = el.value
-      f.datesTouched = true
       // the run ends on the first Thursday after the start, unless you set the end yourself and it still fits
       const fits = f.end && f.end >= f.start && U.daysBetween(f.start, f.end) < CFG.maxRunDays
       if (f.start && (!f.endTouched || !fits)) {
         f.end = PB.endForStart(f.start)
         f.endTouched = false
       }
+      syncDates(f)
     } else if (act === 'end' && f) {
       f.end = el.value
-      f.datesTouched = true
       f.endTouched = true
+      syncDates(f)
     } else if (act === 'rating' && f) f.ratingOverride = el.value
     else if (act === 'count' && f) {
       f.trailerCount = parseInt(el.value, 10) || 0
-      if (f.trailerCount) {
-        f.trailerMode = 'auto' // asking for a number of trailers means fresh automatic picks
-        f.trailerKeys = null
-        f.forceTrim = false
-      }
+      if (f.trailerCount) mondaysOf(f).forEach((m) => (f.weeks[m] = { mode: 'auto' })) // asking for a number of trailers means fresh automatic picks
     } else if (act === 'swap' && f && el.value) {
-      setTrailerList(f, playlistKeys(el.dataset.pl).map((k) => (k === el.dataset.key ? el.value : k)), el.dataset.pl)
+      lockWeek(f, el.dataset.pl, playlistKeys(el.dataset.pl).map((k) => (k === el.dataset.key ? el.value : k)))
     } else if (act === 'addtrailer' && f && el.value) {
       const keys = playlistKeys(el.dataset.pl)
       const rel = (k) => (ctx.trailers.find((t) => t.key === k) || {}).releaseDate || ''
@@ -636,7 +663,7 @@
       let at = keys.findIndex((k) => rel(k) < rel(el.value))
       if (at === -1) at = keys.length
       keys.splice(at, 0, el.value)
-      setTrailerList(f, keys, el.dataset.pl)
+      lockWeek(f, el.dataset.pl, keys)
     } else if (act === 'slottime') {
       const s = state.slots.find((x) => x.id === el.dataset.slot)
       if (s && el.value) s.time = el.value

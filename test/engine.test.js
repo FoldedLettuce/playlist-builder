@@ -319,17 +319,12 @@ test('summarize() is plain JSON and round-trips', () => {
   assert.equal(back.playlists[0].items.length, 14)
 })
 
-test('default run is the upcoming Friday through Thursday (7 days)', () => {
-  const f = { openDate: '' }
-  // Mon 2026-11-23 -> Fri 11/27 .. Thu 12/3
-  assert.deepStrictEqual(PB.defaultDates(f, '2026-11-23'), { start: '2026-11-27', end: '2026-12-03' })
-  // Sat and Sun look ahead to the following Friday
-  assert.strictEqual(PB.defaultDates(f, '2026-11-28').start, '2026-12-04')
-  assert.strictEqual(PB.defaultDates(f, '2026-11-29').start, '2026-12-04')
-  // on a Friday the current week is already open, so plan the next one
-  assert.strictEqual(PB.defaultDates(f, '2026-11-27').start, '2026-12-04')
-  // a film with a known future open date uses it
-  assert.strictEqual(PB.defaultDates({ openDate: '2026-12-11' }, '2026-11-23').start, '2026-12-11')
+test('default run is the upcoming Friday through Thursday (7 days), and a Friday uses that same day', () => {
+  assert.deepStrictEqual(PB.defaultDates('2026-12-23'), { start: '2026-12-25', end: '2026-12-31' })
+  assert.deepStrictEqual(PB.defaultDates('2026-11-23'), { start: '2026-11-27', end: '2026-12-03' })
+  assert.strictEqual(PB.defaultDates('2026-11-27').start, '2026-11-27')
+  assert.strictEqual(PB.defaultDates('2026-11-28').start, '2026-12-04')
+  assert.strictEqual(PB.defaultDates('2026-11-29').start, '2026-12-04')
 })
 
 /* ---------------------------------------------------------------- Nov 30 notes */
@@ -568,4 +563,28 @@ test('summarize() keeps added clips and what was taken out', () => {
 test('manual helper counts a clip after the feature', () => {
   const m = PB.manualTimes(null, { showSec: 15 * 3600 + 1800, featureTC: 1714, pauses: 0, runtime: 6000, ffec: null, afterSec: 42 })
   assert.equal(U.fmtClock(m.endSec), '17:20:47')
+})
+
+test('edits belong to one SV week, the other week of the run is left alone', () => {
+  const plan = one({ start: '2026-11-27', end: '2026-12-03', weeks: { '2026-11-23': { trailerKeys: ['trailertf', 'trailerta'], removed: ['chevy'] } } })
+  const [a, b] = plan.playlists
+  assert.deepEqual(a.trailers.map((t) => t.key), ['trailertf', 'trailerta'])
+  assert.ok(!a.items.some((i) => i.slot === 'chevy'))
+  assert.ok(b.trailers.length > 2 && b.items.some((i) => i.slot === 'chevy'))
+  assert.ok(!b.edited && a.edited)
+  assert.ok(plan.schedule.every((e) => e.verify.ok))
+})
+
+test('a mid-week ad change keeps the same trailers for the whole SV week', () => {
+  const r = synth()
+  r.filter((x) => x.role === 'CHEVY').forEach((x) => (x.end_date = '2026-11-25'))
+  for (const [f, c] of [['SCOPE', 'S'], ['FLAT', 'F']]) r.push(row({ role: 'CHEVY', format: f, rating: 'ALL', start_date: '2026-11-26', cpl_name: 'CHEVY2_' + c, runtime_sec: 200 }))
+  // TG opens on the 25th, so it is upcoming on Monday but already out for the .5 playlist
+  r.push(row({ role: 'TRAILER', format: 'SCOPE', title: 'Trailer TG', version: 'TLR-1', rating: 'PG-13', release_date: '2026-11-25', cpl_name: 'TG_S', runtime_sec: 150 }))
+  const plan = PB.buildPlan(PB.loadData(r), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-29', slots: ['S1'] }] })
+  assert.deepEqual(plan.playlists.map((p) => p.suffix), ['', '.5'])
+  const [a, b] = plan.playlists.map((p) => p.trailers.map((t) => t.key))
+  assert.ok(a.includes('trailertg'))
+  assert.deepEqual(a, b)
+  assert.ok(plan.playlists.every((p) => !p.edited))
 })

@@ -2756,9 +2756,6 @@ def build_payload(S, plan, specials, inst_by_host, warnings_all, pd_rows=None):
     dl = {"name": "Download", "mode": "replace", "headers": [], "rows": dl_rows, "bold_rows": (
         [len(plan["downloads"]) + 2] if plan["waiting"] else [])}
     del_rows = [[n, r] for n, r in sorted(plan["deletes"].items())]
-    if plan.get("kept"):
-        del_rows += [["", ""], ["DO NOT DELETE YET (in a running or scheduled playlist):", ""]]
-        del_rows += [[n, "%s (would be: %s)" % (hold, why)] for n, (why, hold) in sorted(plan["kept"].items())]
     dele = {"name": "Delete", "mode": "replace", "headers": [], "rows": del_rows}
 
     first = S["review_first"]
@@ -2800,6 +2797,10 @@ def build_payload(S, plan, specials, inst_by_host, warnings_all, pd_rows=None):
         ["Latest bulletin", ", ".join(sorted({b["week"] for b in S["bulletins"].values() if b["week"]})[-1:]) or "none seen yet"],
         ["Warnings", "; ".join(warnings_all) or "none"],
     ]
+    # trailers still in a playlist never show up on the Delete tab, the note about them lives here
+    if plan.get("kept"):
+        stat_rows += [["", ""], ["Kept because they are in a playlist:", ""]]
+        stat_rows += [[n, "%s (after that: %s)" % (hold, why)] for n, (why, hold) in sorted(plan["kept"].items())]
     stat = {"name": "Status", "mode": "replace", "headers": ["Item", "Value"], "rows": stat_rows}
     tabs = [cd, av, dl, dele, nr, ai, sp, stat]
     if pd_rows is not None:
