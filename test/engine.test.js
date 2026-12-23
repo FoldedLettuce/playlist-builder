@@ -319,17 +319,12 @@ test('summarize() is plain JSON and round-trips', () => {
   assert.equal(back.playlists[0].items.length, 14)
 })
 
-test('default run is the upcoming Friday through Thursday (7 days)', () => {
-  const f = { openDate: '' }
-  // Mon 2026-11-23 -> Fri 11/27 .. Thu 12/3
-  assert.deepStrictEqual(PB.defaultDates(f, '2026-11-23'), { start: '2026-11-27', end: '2026-12-03' })
-  // Sat and Sun look ahead to the following Friday
-  assert.strictEqual(PB.defaultDates(f, '2026-11-28').start, '2026-12-04')
-  assert.strictEqual(PB.defaultDates(f, '2026-11-29').start, '2026-12-04')
-  // on a Friday the current week is already open, so plan the next one
-  assert.strictEqual(PB.defaultDates(f, '2026-11-27').start, '2026-12-04')
-  // a film with a known future open date uses it
-  assert.strictEqual(PB.defaultDates({ openDate: '2026-12-11' }, '2026-11-23').start, '2026-12-11')
+test('default run is the upcoming Friday through Thursday (7 days), and a Friday uses that same day', () => {
+  assert.deepStrictEqual(PB.defaultDates('2026-12-23'), { start: '2026-12-25', end: '2026-12-31' })
+  assert.deepStrictEqual(PB.defaultDates('2026-11-23'), { start: '2026-11-27', end: '2026-12-03' })
+  assert.strictEqual(PB.defaultDates('2026-11-27').start, '2026-11-27')
+  assert.strictEqual(PB.defaultDates('2026-11-28').start, '2026-12-04')
+  assert.strictEqual(PB.defaultDates('2026-11-29').start, '2026-12-04')
 })
 
 /* ---------------------------------------------------------------- Nov 30 notes */
@@ -467,4 +462,129 @@ test('manual helper: feature 28:34 into the playlist and a 3:30 show', () => {
   const flat = PB.manualTimes(null, { showSec: 15 * 3600 + 1800, featureTC: 1714, pauses: PB.pausesFor('FLAT'), runtime: 6000, ffec: null })
   assert.equal(flat.startClock, '15:11:16')
   assert.equal(PB.pausesFor('F200'), 2)
+})
+
+/* ---------------------------------------------------------------- Dec 23 notes */
+const one = (extra, key) => PB.buildPlan(PB.loadData(synth()), { films: [Object.assign({ id: 'a', featureKey: key || 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }, extra)] })
+
+test('deleted trailers are not replaced, even when all of them are gone', () => {
+  const some = one({ trailerKeys: ['trailerta', 'trailertb'] })
+  assert.deepEqual(some.playlists[0].trailers.map((t) => t.key), ['trailerta', 'trailertb'])
+  const none = one({ trailerKeys: [] })
+  assert.equal(none.playlists[0].trailers.length, 0)
+  assert.ok(none.schedule[0].verify.ok)
+  assert.ok(!none.flags.some((f) => /No eligible/.test(f.text)))
+})
+
+test('a clip after the feature moves the show end and nothing else (Doomsday tag, 42 seconds)', () => {
+  const base = one({}).schedule[0]
+  const e = one({ extras: [{ id: 'x', cpl: 'TAG', runtime: 42, where: 'after_feature' }] }).schedule[0]
+  assert.equal(e.startSec, base.startSec)
+  assert.equal(e.featureEndSec, base.featureEndSec)
+  assert.equal(e.endSec, base.endSec + 42)
+  assert.ok(e.verify.ok)
+  assert.deepEqual(e.pl.items.slice(-3).map((i) => i.kind), ['feature', 'extra', 'black'])
+})
+
+test('a clip before the feature starts the playlist earlier and leaves the end alone', () => {
+  const keys = ['trailerta', 'trailertb']
+  const base = one({ trailerKeys: keys }).schedule[0]
+  for (const where of ['start', 'before_trailers', 'after_trailers', 'before_feature']) {
+    const e = one({ trailerKeys: keys, extras: [{ id: 'x', cpl: 'X', runtime: '1:30', where }] }).schedule[0]
+    assert.equal(e.startSec, base.startSec - 90, where)
+    assert.equal(e.endSec, base.endSec, where)
+    assert.ok(e.verify.ok)
+  }
+})
+
+test('anything but the feature can come out, cues move to a clip that is still there', () => {
+  const all = ['black_start', 'sv_early', 'sv_late', 'coke', 'chevy', 'marquee', 'preshow', 'card', 'black_end']
+  for (const slot of all) {
+    const pl = one({ trailerKeys: ['trailerta'], removed: [slot] }, 'FLAT_FTR')
+    assert.ok(pl.schedule[0].verify.ok, slot)
+    assert.ok(!pl.playlists[0].items.some((i) => i.slot === slot))
+    const cues = pl.playlists[0].items.flatMap((i) => i.cues.map((c) => c.label))
+    for (const c of ['Show Start - Scope', 'Projector Flat', 'Trailers', 'Feature', 'Credits', 'Show End']) assert.equal(cues.filter((x) => x === c).length, 1, `${slot}: ${c}`)
+    assert.ok(!pl.flags.some((f) => /No SV|No Coke/.test(f.text)), slot)
+  }
+  const bare = one({ trailerKeys: [], removed: all.concat('feature') }, 'FLAT_FTR')
+  assert.deepEqual(bare.playlists[0].items.map((i) => i.kind), ['feature'])
+  assert.ok(bare.schedule[0].verify.ok)
+  assert.equal(bare.schedule[0].preshowSec, 10)
+})
+
+// the same film at 3:30 and 6:30 in one theatre, with nothing to swap with because the other film is just as long
+function squeeze(runtime, extra) {
+  const r = synth()
+  for (const n of ['1', '2']) r.push(row({ role: 'FEATURE', format: 'SCOPE', title: 'Squeeze ' + n, rating: 'PG-13', release_date: '2026-11-20', cpl_name: 'SQ' + n, runtime_sec: runtime, ffec_sec: runtime - 300 }))
+  const f = (n, slots) => Object.assign({ id: n, featureKey: 'SQ' + n, start: '2026-11-23', end: '2026-11-24', slots }, extra)
+  return PB.buildPlan(PB.loadData(r), { films: [f('1', ['S1', 'S3']), f('2', ['S2', 'S4'])] })
+}
+// Feature to feature is 3 hours = 10800s, so the gap is 10800 - runtime - 5 - preshow. Preshow is 938 + 150 per trailer.
+test('short on time cuts only as many trailers as it needs', () => {
+  const plan = squeeze(8400) // 6 trailers leave 557s, 3 leave 1007s (over 15 min), 4 leave 857s
+  for (const pl of plan.playlists) {
+    assert.equal(pl.trailers.length, 3)
+    assert.deepEqual(pl.trailers.map((t) => t.key), ['trailertd', 'trailerte', 'trailertf'], 'the soonest openings stay, in play order')
+    assert.ok(pl.items.some((i) => i.slot === 'sv_late'))
+  }
+  assert.ok(plan.schedule.every((e) => e.verify.ok))
+  assert.ok(plan.flags.some((f) => /Short on time, so 3 trailers came out/.test(f.text)))
+  assert.ok(!plan.flags.some((f) => /turnaround/i.test(f.text)))
+})
+test('one trailer and the late SV ad stay when that still leaves 5 minutes', () => {
+  const plan = squeeze(9300) // 1 trailer leaves 407s
+  assert.ok(plan.playlists.every((p) => p.trailers.length === 1 && p.items.some((i) => i.slot === 'sv_late')))
+})
+test('the late SV ad goes before the last trailer, and the last trailer only when it has to', () => {
+  const late = squeeze(9600) // 1 trailer leaves 107s, without the 300s SV ad 407s
+  assert.ok(late.playlists.every((p) => p.trailers.length === 1 && p.removed.some((x) => x.slot === 'sv_late' && x.auto)))
+  assert.ok(!late.flags.some((f) => f.level === 'error'), JSON.stringify(late.flags))
+  const all = squeeze(9750) // without the SV ad 257s, without the last trailer too 407s
+  assert.ok(all.playlists.every((p) => p.trailers.length === 0))
+  assert.ok(!all.flags.some((f) => f.level === 'error'))
+  assert.ok(squeeze(10500).flags.some((f) => /manual call/.test(f.text)))
+})
+test('a hand edited playlist is flagged but never cut unless asked', () => {
+  const keys = ['trailerta', 'trailertb', 'trailertc', 'trailertd', 'trailerte']
+  const kept = squeeze(9000, { trailerKeys: keys })
+  assert.ok(kept.playlists.every((p) => p.trailers.length === 5 && p.shortOnTime && !p.trimmed))
+  assert.ok(squeeze(9000, { trailerKeys: keys, canTrim: true }).playlists.every((p) => p.trailers.length === 1))
+})
+
+test('summarize() keeps added clips and what was taken out', () => {
+  const plan = one({ trailerKeys: ['trailerta'], removed: ['chevy'], extras: [{ id: 'x', cpl: 'TAG', runtime: 42, where: 'after_feature' }] })
+  const pl = PB.summarize(plan).playlists[0]
+  const tag = pl.items.find((i) => i.kind === 'extra')
+  assert.deepEqual([tag.cpl, tag.runtimeSec, tag.where], ['TAG', 42, 'after_feature'])
+  assert.deepEqual(pl.removed.map((x) => x.slot), ['chevy'])
+})
+
+test('manual helper counts a clip after the feature', () => {
+  const m = PB.manualTimes(null, { showSec: 15 * 3600 + 1800, featureTC: 1714, pauses: 0, runtime: 6000, ffec: null, afterSec: 42 })
+  assert.equal(U.fmtClock(m.endSec), '17:20:47')
+})
+
+test('edits belong to one SV week, the other week of the run is left alone', () => {
+  const plan = one({ start: '2026-11-27', end: '2026-12-03', weeks: { '2026-11-23': { trailerKeys: ['trailertf', 'trailerta'], removed: ['chevy'] } } })
+  const [a, b] = plan.playlists
+  assert.deepEqual(a.trailers.map((t) => t.key), ['trailertf', 'trailerta'])
+  assert.ok(!a.items.some((i) => i.slot === 'chevy'))
+  assert.ok(b.trailers.length > 2 && b.items.some((i) => i.slot === 'chevy'))
+  assert.ok(!b.edited && a.edited)
+  assert.ok(plan.schedule.every((e) => e.verify.ok))
+})
+
+test('a mid-week ad change keeps the same trailers for the whole SV week', () => {
+  const r = synth()
+  r.filter((x) => x.role === 'CHEVY').forEach((x) => (x.end_date = '2026-11-25'))
+  for (const [f, c] of [['SCOPE', 'S'], ['FLAT', 'F']]) r.push(row({ role: 'CHEVY', format: f, rating: 'ALL', start_date: '2026-11-26', cpl_name: 'CHEVY2_' + c, runtime_sec: 200 }))
+  // TG opens on the 25th, so it is upcoming on Monday but already out for the .5 playlist
+  r.push(row({ role: 'TRAILER', format: 'SCOPE', title: 'Trailer TG', version: 'TLR-1', rating: 'PG-13', release_date: '2026-11-25', cpl_name: 'TG_S', runtime_sec: 150 }))
+  const plan = PB.buildPlan(PB.loadData(r), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-29', slots: ['S1'] }] })
+  assert.deepEqual(plan.playlists.map((p) => p.suffix), ['', '.5'])
+  const [a, b] = plan.playlists.map((p) => p.trailers.map((t) => t.key))
+  assert.ok(a.includes('trailertg'))
+  assert.deepEqual(a, b)
+  assert.ok(plan.playlists.every((p) => !p.edited))
 })

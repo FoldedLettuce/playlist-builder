@@ -10,6 +10,7 @@
 - Hidden admin page with its own password
 
 - Pick and swap trailers on a playlist, held-over films default to the earlier run's trailers, cross promo, Thursday end default, manual playlist calculator, 30 minute preshow target
+- Take out or add any clip on a playlist, deletes stay deleted, automatic cuts when the turnaround is short
 - Script: every ad download goes through the certifi first opener and says exactly what failed, weekly ad folders are archived on day 7, finished weeks no longer show as "not ingested yet"
 - Script saves KDMs from email into a Keys folder (never uploads), full run details go to the LOG Discord channel, and the weekly ad cleanup also catches folders that do not end in `_chicago`
 

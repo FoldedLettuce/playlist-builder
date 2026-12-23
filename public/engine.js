@@ -11,6 +11,8 @@
  *    The preshow aims for 30 minutes (25 minimum, 35 soft ceiling).
  *  - Playlists are named "SVW## Title" and split at SV week boundaries (Monday) and whenever
  *    an ad changes mid week (suffix .5, .6, ...).
+ *  - Short on time (after any swap): trailers are cut down to one to get back to 15 min. Under 5 min the late SV ad
+ *    goes too, then the last trailer. A hand-edited playlist is never cut unless you ask for it.
  *  - Theatre swaps if turnaround < 15 min, 5 min is the hard minimum, otherwise flag it.
  */
 (function (root, factory) {
@@ -375,7 +377,21 @@
    * extra.promo = titles of the other films playing in the theatre during this playlist (same rating or lower).
    * Their trailers are always included, whatever their release date.
    * film.trailerKeys = a hand-picked list (play order). It replaces the automatic pick when it still has usable entries.
+   * An empty list means no trailers on purpose.
    */
+  // Most worth keeping first: films also playing here, then upcoming same rating, upcoming lower, released same, released lower.
+  function keepOrder(list, film, segStart, promoTitles) {
+    const group = (t) => {
+      if (promoTitles.some((p) => sameTitle(t.title, p))) return 0
+      const up = t.releaseDate && t.releaseDate >= segStart
+      return (up ? 1 : 3) + (rank(t.rating) < film.rank ? 1 : 0)
+    }
+    return list
+      .map((t, i) => ({ t, i, g: group(t), d: t.releaseDate || '' }))
+      .sort((a, b) => a.g - b.g || (a.g >= 3 ? b.d.localeCompare(a.d) : a.d.localeCompare(b.d)) || b.i - a.i)
+      .map((x) => x.t)
+  }
+
   function pickTrailers(ctx, film, segStart, n, extra) {
     extra = extra || {}
     const fk = film.framing === 'SCOPE' ? 'scope' : 'flat'
@@ -409,7 +425,7 @@
         else if (!t) dropped.push(k)
       }
       if (list.length) return { list, available: cands.length, custom: true, dropped }
-    }
+    } else if (Array.isArray(film.trailerKeys)) return { list: [], available: cands.length, custom: true, dropped } // you deleted them all
 
     const isUp = (t) => t.releaseDate && t.releaseDate >= segStart
     const soonest = (a, b) => a.releaseDate.localeCompare(b.releaseDate) || a.order - b.order
@@ -444,10 +460,30 @@
   }
 
   /* ----------------------------------------------------------- playlists */
+  /**
+   * Every clip has a slot id (black_start, sv_early, sv_late, coke, chevy, trailer, marquee, preshow, card, feature,
+   * black_end, extra). film.removed lists slots you took out by hand, seg.trim.dropLate is the short on time cut.
+   * film.extras are clips you added by hand: { id, label, cpl, runtime, where }.
+   * When the clip that normally carries a cue is gone, the cue moves to the next clip that can carry it.
+   */
+  const EXTRA_SPOTS = {
+    start: 'Before the SV ads',
+    before_trailers: 'Before the trailers',
+    after_trailers: 'After the trailers',
+    before_feature: 'Right before the feature',
+    after_feature: 'After the feature',
+  }
   function assemble(ctx, cfg, film, seg, trailers) {
     const warnings = seg.warnings.map((w) => Object.assign({}, w))
     const items = []
+    const removed = [] // clips that would be here if they were not taken out
+    const trim = seg.trim || {}
     const add = (o) => {
+      const byHand = film.removed.has(o.slot)
+      if (byHand || (o.slot === 'sv_late' && trim.dropLate)) {
+        removed.push({ slot: o.slot, label: o.label, auto: !byHand })
+        return null
+      }
       const it = Object.assign({ cues: [], note: '' }, o)
       if (it.runtime == null || isNaN(it.runtime)) {
         warnings.push({ level: 'error', text: `No runtime for "${it.cpl || it.label}", so times are NOT reliable` })
@@ -457,27 +493,33 @@
       items.push(it)
       return it
     }
+    const extras = (where) =>
+      film.extras
+        .filter((x) => x.where === where)
+        .forEach((x) => add({ kind: 'extra', slot: 'extra', extraId: x.id, where, label: x.label, cpl: x.cpl, runtime: x.runtime, note: 'Added by hand' }))
     const cue = (it, label, at) =>
       it.cues.push({ label, at: at || 0, pause: /^Projector /.test(label) ? cfg.pauseSec : 0 })
     const A = seg.ads
     const flat = film.framing !== 'SCOPE'
 
-    const b1 = add({ kind: 'black', label: 'Black MOS 1min', cpl: cfg.names.blackStart, runtime: cfg.blackStartSec })
-    cue(b1, 'Show Start - Scope')
-    if (A.early.ad) add({ kind: 'sv', label: 'SV ad (early)', cpl: A.early.ad.cpl, runtime: A.early.ad.runtime })
-    if (A.late.ad) add({ kind: 'sv', label: 'SV ad (late)', cpl: A.late.ad.cpl, runtime: A.late.ad.runtime })
+    add({ kind: 'black', slot: 'black_start', label: 'Black MOS 1min', cpl: cfg.names.blackStart, runtime: cfg.blackStartSec })
+    extras('start')
+    if (A.early.ad) add({ kind: 'sv', slot: 'sv_early', label: 'SV ad (early)', cpl: A.early.ad.cpl, runtime: A.early.ad.runtime })
+    if (A.late.ad) add({ kind: 'sv', slot: 'sv_late', label: 'SV ad (late)', cpl: A.late.ad.cpl, runtime: A.late.ad.runtime })
+    const afterSv = items.length // first clip that plays in the film's own framing
     let coke = null
     if (A.coke.ad) {
       const flight = (/-FLT(\d+)-/i.exec(A.coke.ad.cpl) || [])[1] || ''
-      coke = add({ kind: 'coke', label: flight ? `Coke Flight ${flight} ad` : 'Coke ad', flight, cpl: A.coke.ad.cpl, runtime: A.coke.ad.runtime })
-      cue(coke, 'Coke')
-      if (flat) cue(coke, 'Projector Flat')
+      coke = add({ kind: 'coke', slot: 'coke', label: flight ? `Coke Flight ${flight} ad` : 'Coke ad', flight, cpl: A.coke.ad.cpl, runtime: A.coke.ad.runtime })
+      if (coke) cue(coke, 'Coke')
     }
     let chevy = null
-    if (A.chevy.ad) chevy = add({ kind: 'chevy', label: 'Chevy ad', cpl: A.chevy.ad.cpl, runtime: A.chevy.ad.runtime })
+    if (A.chevy.ad) chevy = add({ kind: 'chevy', slot: 'chevy', label: 'Chevy ad', cpl: A.chevy.ad.cpl, runtime: A.chevy.ad.runtime })
+    extras('before_trailers')
     const trItems = trailers.map((t, i) =>
       add({
         kind: 'trailer',
+        slot: 'trailer',
         label: `Trailer ${i + 1}: ${t.title}`,
         cpl: t.cpl,
         runtime: t.runtime,
@@ -486,37 +528,40 @@
         note: `${t.rating || 'NR'} · opens ${t.releaseDate ? fmtShortDate(t.releaseDate) : '?'}${t.promo ? ' · also playing in the theatre' : ''}${t.backfill ? ' · already released' : ''}${t.lower ? ' · lower rating, not enough same-rating' : ''}`,
       })
     )
-    const firstTrailerSlot = chevy || trItems[0]
-    if (firstTrailerSlot) cue(firstTrailerSlot, 'Trailers')
-    if (flat && !coke) {
-      // no Coke ad to carry the reframe, put it on the first clip after the SV ads
-      const t = chevy || trItems[0]
-      if (t) cue(t, 'Projector Flat')
-      else warnings.push({ level: 'error', text: 'Flat film but nothing to carry the Projector Flat cue' })
-    }
-    if (A.marquee.ad) add({ kind: 'marquee', label: 'Marquee ad (last trailer)', cpl: A.marquee.ad.cpl, runtime: A.marquee.ad.runtime })
+    extras('after_trailers')
+    let marquee = null
+    if (A.marquee.ad) marquee = add({ kind: 'marquee', slot: 'marquee', label: 'Marquee ad (last trailer)', cpl: A.marquee.ad.cpl, runtime: A.marquee.ad.runtime })
+    const trailersCue = chevy || trItems[0] || marquee
+    if (trailersCue) cue(trailersCue, 'Trailers')
 
     const pre = add({
       kind: 'preshow',
+      slot: 'preshow',
       label: 'DeSimone PreShow',
       cpl: A.preshow.ad ? A.preshow.ad.cpl : `(DeSimone PreShow ${flat ? 'flat' : 'scope'})`,
       runtime: A.preshow.ad ? A.preshow.ad.runtime : cfg.defaultPreshowSec,
     })
-    cue(pre, 'Feature')
-    if (!A.preshow.ad) warnings.push({ level: 'warn', text: `No PRESHOW row in the sheet, assumed ${cfg.defaultPreshowSec}s` })
+    if (pre && !A.preshow.ad) warnings.push({ level: 'warn', text: `No PRESHOW row in the sheet, assumed ${cfg.defaultPreshowSec}s` })
     const card = add({
       kind: 'card',
+      slot: 'card',
       label: `Rating card ${film.rating}`,
       cpl: A.card.ad ? A.card.ad.cpl : `(${film.rating} rating card ${flat ? 'flat' : 'scope'})`,
       runtime: A.card.ad ? A.card.ad.runtime : cfg.defaultRatingCardSec,
     })
-    if (!A.card.ad) warnings.push({ level: 'warn', text: `No ${film.rating} RATING_CARD row in the sheet, assumed ${cfg.defaultRatingCardSec}s` })
-    const feat = add({ kind: 'feature', label: film.title, cpl: film.feature.cpl, runtime: film.feature.runtime })
+    if (card && !A.card.ad) warnings.push({ level: 'warn', text: `No ${film.rating} RATING_CARD row in the sheet, assumed ${cfg.defaultRatingCardSec}s` })
+    extras('before_feature')
+    const feat = add({ kind: 'feature', slot: 'feature', label: film.title, cpl: film.feature.cpl, runtime: film.feature.runtime })
+    cue(pre || card || feat, 'Feature')
+    if (flat) cue(items[afterSv], 'Projector Flat')
     if (film.framing === 'F200') cue(feat, 'Projector F-200', 0)
     if (film.feature.ffec != null && film.feature.ffec < feat.runtime) cue(feat, 'Credits', film.feature.ffec)
     else warnings.push({ level: 'warn', text: 'No FFEC marker time for the feature, so the Credits cue cannot be placed' })
-    const b2 = add({ kind: 'black', label: 'Black MOS 5sec', cpl: cfg.names.blackEnd, runtime: cfg.blackEndSec })
-    cue(b2, 'Show End')
+    extras('after_feature')
+    const b2 = add({ kind: 'black', slot: 'black_end', label: 'Black MOS 5sec', cpl: cfg.names.blackEnd, runtime: cfg.blackEndSec })
+    items[0].cues.unshift({ label: 'Show Start - Scope', at: 0, pause: 0 })
+    const lastClip = items[items.length - 1]
+    cue(lastClip, 'Show End', b2 ? 0 : lastClip.runtime) // no closing black means it fires as the last clip ends
 
     // timeline: tc = playlist timecode (what GDC shows), wall = real elapsed time incl. reframe pauses
     let tc = 0
@@ -533,6 +578,8 @@
     const trailerSum = trItems.reduce((s, i) => s + i.runtime, 0)
     return {
       items,
+      removed,
+      afterSec: tc - feat.tc - feat.runtime, // everything after the feature: clips you added plus the closing black
       warnings,
       trailers,
       preshowSec: feat.wall,
@@ -551,7 +598,7 @@
     const floor = cfg.preshowMinMin * 60
     const ceil = cfg.preshowMaxMin * 60
     const extra = { promo: seg.promo || [] }
-    const wantsPicks = Array.isArray(film.trailerKeys) && film.trailerKeys.length > 0
+    const wantsPicks = Array.isArray(film.trailerKeys)
     // hand picks only count when at least one of them is still usable, otherwise the automatic pick takes over
     const handPicked = wantsPicks && pickTrailers(ctx, film, seg.start, 0, extra).custom
     let counts
@@ -572,16 +619,32 @@
       const score = [pre < floor ? 1 : 0, pre > ceil ? 1 : 0, list.length < n ? 1 : 0, Math.round(Math.abs(pre - ideal)), pre < ideal ? 1 : 0]
       if (!best || cmpArr(score, best.score) < 0) best = { score, built, n: list.length, available: picked.available, picked }
     }
-    const b = best.built
+    let b = best.built
+    const full = b.trailers.length
+    const fullKeys = b.trailers.map((t) => t.key) // before any short on time cut
+    const trim = seg.trim
+    if (trim) {
+      const keep = new Set(keepOrder(b.trailers, film, seg.start, extra.promo).slice(0, trim.keep))
+      b = assemble(ctx, cfg, film, seg, b.trailers.filter((t) => keep.has(t)))
+    }
+    b.edited = handPicked && !film.follows
+    b.fullKeys = fullKeys
+    b.trimmed = trim ? { trailers: full - b.trailers.length, late: !!trim.dropLate } : null
     const w = b.warnings
-    if (!b.trailers.length) w.push({ level: 'error', text: `No eligible trailers (rating ${film.rating} or below)` })
+    if (trim) {
+      const cut = []
+      if (b.trimmed.trailers) cut.push(`${b.trimmed.trailers} trailer${b.trimmed.trailers > 1 ? 's' : ''}`)
+      if (trim.dropLate) cut.push('the late SV ad')
+      w.push({ level: 'warn', text: `Short on time, so ${cut.join(' and ')} came out. Preshow is now ${fmtHMS(b.preshowSec)}` })
+    }
+    if (!full && !handPicked) w.push({ level: 'error', text: `No eligible trailers (rating ${film.rating} or below)` })
     if (b.trailers.some((t) => t.backfill))
       w.push({ level: 'warn', text: 'Not enough upcoming trailers, so some already-released ones were used' })
     if (handPicked && best.picked.dropped.length)
       w.push({ level: 'warn', text: `${best.picked.dropped.length} hand-picked trailer(s) are not on the sheet anymore (or not allowed for ${film.rating}), so they were left out` })
     if (wantsPicks && !handPicked)
       w.push({ level: 'warn', text: 'None of the hand-picked trailers are usable anymore, so the automatic picks were used' })
-    if (b.preshowSec < floor)
+    if (!trim && b.preshowSec < floor)
       w.push({ level: 'warn', text: `Preshow is ${fmtHMS(b.preshowSec)}, shorter than your ${cfg.preshowMinMin} min minimum` })
     return b
   }
@@ -607,6 +670,8 @@
     for (const s of segs) {
       // which ad period of its SV week is this? (0 => "SVW47", 1 => "SVW47.5", 2 => ".6" ...)
       const mon = mondayOf(s.start)
+      s.week = mon
+      s.film = filmForWeek(film, mon)
       const periods = []
       let prev = null
       for (let i = 0; i < 7; i++) {
@@ -624,12 +689,13 @@
       s.warnings = []
       const A = s.ads
       const w = (level, text) => s.warnings.push({ level, text })
-      if (!A.early.ad) w('error', `No SV early ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
-      if (!A.late.ad) w('error', `No SV late ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
-      if (!A.coke.ad) w('warn', `No Coke ad found for ${fmtShortDate(s.start)}`)
-      if (!A.chevy.ad) w('info', 'No Chevy ad active, first trailer carries the Trailers cue')
+      const gone = s.film.removed
+      if (!A.early.ad && !gone.has('sv_early')) w('error', `No SV early ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
+      if (!A.late.ad && !gone.has('sv_late')) w('error', `No SV late ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
+      if (!A.coke.ad && !gone.has('coke')) w('warn', `No Coke ad found for ${fmtShortDate(s.start)}`)
+      if (!A.chevy.ad && !gone.has('chevy')) w('info', 'No Chevy ad active, first trailer carries the Trailers cue')
       for (const k of Object.keys(A))
-        if (A[k].ambiguous.length)
+        if (A[k].ambiguous.length && !gone.has({ early: 'sv_early', late: 'sv_late' }[k] || k))
           w('warn', `More than one ${k} ad matches (${[A[k].ad.cpl, ...A[k].ambiguous.map((x) => x.cpl)].join(' / ')}), using the first. Check the sheet`)
     }
     return segs
@@ -653,7 +719,30 @@
       trailerCount: f.trailerCount || null,
       exclude: new Set(f.exclude || []),
       trailerKeys: Array.isArray(f.trailerKeys) ? f.trailerKeys.slice() : null,
+      removed: new Set((f.removed || []).filter((x) => x !== 'feature')), // the feature itself can't come out, take the film off instead
+      extras: (f.extras || []).map((x) => ({
+        id: x.id,
+        label: String(x.label || x.cpl || 'Added clip'),
+        cpl: String(x.cpl || ''),
+        runtime: parseDur(x.runtime),
+        where: EXTRA_SPOTS[x.where] ? x.where : 'after_feature',
+      })),
+      // per SV week edits, keyed by that week's Monday: { trailerKeys, removed, canTrim }. They win over the film wide ones.
+      weeks: f.weeks || {},
+      // hand edited lists and a set trailer count are your call, so they only get cut when you ask
+      canTrim: f.canTrim != null ? !!f.canTrim : !Array.isArray(f.trailerKeys) && !f.trailerCount,
     }
+  }
+
+  /** The film as it applies to one SV week, with that week's edits on top. */
+  function filmForWeek(film, monday) {
+    const w = film.weeks[monday]
+    if (!w) return film
+    const o = Object.assign({}, film)
+    if (Array.isArray(w.trailerKeys)) o.trailerKeys = w.trailerKeys.slice()
+    if (w.removed) o.removed = new Set(w.removed.filter((x) => x !== 'feature'))
+    if (w.canTrim != null) o.canTrim = !!w.canTrim
+    return o
   }
 
   function buildPlan(ctx, input, cfgIn) {
@@ -695,25 +784,34 @@
     // Build the playlists after every film is known, so each one can see what else is playing with it.
     // A film showing in the theatre at the same rating or lower gets its trailer on this film's playlist, released or not.
     // It never goes the other way, a higher rated film's trailer is never put on a lower rated film.
+    const makePlaylist = (film, seg) => {
+      const pl = buildSegmentPlaylist(ctx, cfg, seg.film, seg)
+      pl.id = `${film.id}|${seg.start}`
+      pl.film = film
+      pl.title = film.title
+      pl.svw = seg.svw
+      pl.suffix = seg.suffix
+      pl.name = `SVW${pad(seg.svw)}${seg.suffix} ${film.title}`
+      pl.start = seg.start
+      pl.end = seg.end
+      pl.framing = film.framing
+      pl.rating = film.rating
+      pl.screens = new Set()
+      pl.seg = seg
+      pl.week = seg.week
+      pl.shortOnTime = false
+      seg.playlist = pl
+    }
     for (const film of films) {
       for (const seg of film.segments) {
         seg.promo = films
           .filter((o) => o !== film && o.rank !== -1 && o.rank <= film.rank && o.start <= seg.end && o.end >= seg.start)
           .map((o) => o.title)
-        const pl = buildSegmentPlaylist(ctx, cfg, film, seg)
-        pl.id = `${film.id}|${seg.start}`
-        pl.film = film
-        pl.title = film.title
-        pl.svw = seg.svw
-        pl.suffix = seg.suffix
-        pl.name = `SVW${pad(seg.svw)}${seg.suffix} ${film.title}`
-        pl.start = seg.start
-        pl.end = seg.end
-        pl.framing = film.framing
-        pl.rating = film.rating
-        pl.screens = new Set()
-        seg.playlist = pl
-        for (const w of pl.warnings) if (w.level !== 'info') flag(w.level, `${pl.name}: ${w.text}`)
+        // an ad change splits an SV week (SVW47 and SVW47.5) but the trailers stay the same for the whole SV week
+        const prev = film.segments[film.segments.indexOf(seg) - 1]
+        if (prev && prev.week === seg.week && !Array.isArray(seg.film.trailerKeys) && prev.playlist.fullKeys.length)
+          seg.film = Object.assign({}, seg.film, { trailerKeys: prev.playlist.fullKeys, follows: true })
+        makePlaylist(film, seg)
       }
     }
 
@@ -721,41 +819,71 @@
     const allDays = new Set()
     films.forEach((f) => dateRange(f.start, f.end).forEach((d) => allDays.add(d)))
     const days = [...allDays].sort()
-    const dayPlans = []
-    for (const d of days) {
-      const shows = []
-      const used = {}
-      for (const film of films) {
-        if (d < film.start || d > film.end) continue
-        const seg = film.segments.find((s) => s.start <= d && d <= s.end)
-        for (const sid of film.slots) {
-          const slot = slotById[sid]
-          if (!slot) continue
-          if (used[sid]) {
-            flag('error', `${used[sid]} and ${film.title} are both on the ${fmt12(parseHM(slot.time))} showtime on ${fmtShortDate(d)}`)
-            continue
+    const layOutDays = (flag) => {
+      const dayPlans = []
+      for (const d of days) {
+        const shows = []
+        const used = {}
+        for (const film of films) {
+          if (d < film.start || d > film.end) continue
+          const seg = film.segments.find((s) => s.start <= d && d <= s.end)
+          for (const sid of film.slots) {
+            const slot = slotById[sid]
+            if (!slot) continue
+            if (used[sid]) {
+              flag('error', `${used[sid]} and ${film.title} are both on the ${fmt12(parseHM(slot.time))} showtime on ${fmtShortDate(d)}`)
+              continue
+            }
+            used[sid] = film.title
+            const pl = seg.playlist
+            const showSec = parseHM(slot.time)
+            const start = Math.round(showSec + cfg.leadMin * 60 - pl.preshowSec)
+            shows.push({
+              day: d,
+              slot,
+              film,
+              pl,
+              showSec,
+              start,
+              featureStart: start + pl.preshowSec,
+              featureEnd: start + pl.preshowSec + pl.featureRuntime,
+              end: start + pl.totalWall,
+              screen: slot.screen,
+            })
           }
-          used[sid] = film.title
-          const pl = seg.playlist
-          const showSec = parseHM(slot.time)
-          const start = Math.round(showSec + cfg.leadMin * 60 - pl.preshowSec)
-          shows.push({
-            day: d,
-            slot,
-            film,
-            pl,
-            showSec,
-            start,
-            featureStart: start + pl.preshowSec,
-            featureEnd: start + pl.preshowSec + pl.featureRuntime,
-            end: start + pl.totalWall,
-            screen: slot.screen,
-          })
         }
+        assignScreens(shows, cfg, (lvl, txt) => flag(lvl, `${fmtShortDate(d)}: ${txt}`))
+        dayPlans.push({ day: d, shows })
       }
-      assignScreens(shows, cfg, (lvl, txt) => flag(lvl, `${fmtShortDate(d)}: ${txt}`))
-      dayPlans.push({ day: d, shows })
+      return dayPlans
     }
+
+    // ---- short on time: cut one thing at a time from the show with the worst turnaround, then lay the days out again.
+    // The feature time never moves, so a shorter preshow simply starts later and the gap in front of it grows.
+    const nextCut = (s) => {
+      const { pl } = s
+      if (!pl.seg.film.canTrim) return null
+      const n = pl.trailers.length
+      const dropLate = !!(pl.seg.trim && pl.seg.trim.dropLate)
+      if (n > 1) return { keep: n - 1, dropLate }
+      if (s.gapBefore >= cfg.gapHardMin * 60) return null // the late SV ad and the last trailer only go when there is no other way
+      if (!dropLate && pl.items.some((i) => i.slot === 'sv_late')) return { keep: n, dropLate: true }
+      return n ? { keep: 0, dropLate } : null
+    }
+    let dayPlans = layOutDays(() => {})
+    for (;;) {
+      const short = dayPlans.flatMap((dp) => dp.shows).filter((s) => s.status !== 'ok').sort((a, b) => a.gapBefore - b.gapBefore)
+      const show = short.find(nextCut)
+      if (!show) break
+      show.pl.seg.trim = nextCut(show)
+      makePlaylist(show.film, show.pl.seg)
+      dayPlans = layOutDays(() => {})
+    }
+    dayPlans = layOutDays(flag)
+    for (const dp of dayPlans) for (const s of dp.shows) if (s.status !== 'ok') s.pl.shortOnTime = true
+    for (const film of films)
+      for (const { playlist: pl } of film.segments)
+        for (const w of pl.warnings) if (w.level !== 'info') flag(w.level, `${pl.name}: ${w.text}`)
 
     checkKeys(ctx, cfg, dayPlans, flag)
 
@@ -878,12 +1006,12 @@
       t += it.runtime
     }
     const wantFeat = e.showtimeSec + cfg.leadMin * 60
-    const wantEnd = wantFeat + pl.featureRuntime + cfg.blackEndSec
+    const wantEnd = wantFeat + pl.featureRuntime + pl.afterSec
     const checks = []
     const c1 = Math.abs(featStart - wantFeat)
     const c2 = Math.abs(t - wantEnd)
     checks.push({ name: `Feature starts ${cfg.leadMin}:00 after showtime`, ok: c1 <= tol, got: fmtClock(featStart), want: fmtClock(wantFeat), off: featStart - wantFeat })
-    checks.push({ name: 'Show ends when feature ends + black', ok: c2 <= tol, got: fmtClock(t), want: fmtClock(wantEnd), off: t - wantEnd })
+    checks.push({ name: 'Show ends when feature ends + everything after it', ok: c2 <= tol, got: fmtClock(t), want: fmtClock(wantEnd), off: t - wantEnd })
     if (!pl.reliable) checks.push({ name: 'All runtimes known', ok: false, got: 'missing', want: '', off: 0 })
     const ok = checks.every((c) => c.ok)
     return {
@@ -908,8 +1036,8 @@
         rating: pl.rating, framing: pl.framing, screens: pl.screenList,
         preshowSec: pl.preshowSec, featureTC: pl.featureTC, featureRuntimeSec: pl.featureRuntime,
         totalTC: pl.totalTC, totalWall: pl.totalWall, reliable: pl.reliable,
-        warnings: pl.warnings,
-        items: pl.items.map((it, i) => ({ n: i + 1, kind: it.kind, label: it.label, cpl: it.cpl, runtimeSec: it.runtime, tc: it.tc, wallSec: it.wall, cues: it.cues, note: it.note, trailerKey: it.trailerKey || '' })),
+        warnings: pl.warnings, removed: pl.removed,
+        items: pl.items.map((it, i) => ({ n: i + 1, kind: it.kind, label: it.label, cpl: it.cpl, runtimeSec: it.runtime, tc: it.tc, wallSec: it.wall, cues: it.cues, note: it.note, trailerKey: it.trailerKey || '', slot: it.slot, where: it.where || '' })),
       })),
       schedule: plan.schedule.map((e) => ({
         playlist: e.pl.name, screen: e.screen, slotId: e.slot.id, showtime: e.showtime,
@@ -935,9 +1063,9 @@
     if (n === 3) return [['S1', 'S3'], ['S2'], ['S4']]
     return [['S1'], ['S2'], ['S3'], ['S4']]
   }
-  // the next Friday strictly after today (new films open Fridays, runs go Friday through Thursday)
+  // the upcoming Friday, or today when today is a Friday (new films open Fridays, runs go Friday through Thursday)
   function nextFriday(today) {
-    return addDays(today, ((5 - dow(today) + 6) % 7) + 1)
+    return addDays(today, (5 - dow(today) + 7) % 7)
   }
   // Changing a start date sets the end to the first Thursday after it (theatre weeks run Friday to Thursday),
   // but never past the longest run allowed, so a Thursday start ends on the Wednesday.
@@ -954,7 +1082,7 @@
   /**
    * Manual playlist helper. You know where the feature starts in the playlist (the GDC timecode, not counting the
    * reframe pauses) and the posted showtime. This gives the schedule start time and the end times.
-   * o = { showSec, featureTC, pauses, runtime, ffec }
+   * o = { showSec, featureTC, pauses, runtime, ffec, afterSec } (afterSec = clips between the feature and the closing black)
    */
   function manualTimes(cfgIn, o) {
     const cfg = Object.assign({}, DEFAULT_CFG, cfgIn || {})
@@ -969,18 +1097,18 @@
       startClock: fmtClock(startSec),
       featureStartSec,
       featureEndSec,
-      endSec: hasRun ? featureEndSec + cfg.blackEndSec : null,
+      endSec: hasRun ? featureEndSec + (o.afterSec || 0) + cfg.blackEndSec : null,
       creditsSec: o.ffec != null && !isNaN(o.ffec) ? featureStartSec + o.ffec : null,
     }
   }
 
-  function defaultDates(feature, today) {
-    const start = feature.openDate && feature.openDate > today ? feature.openDate : nextFriday(today)
+  function defaultDates(today) {
+    const start = nextFriday(today)
     return { start, end: addDays(start, 6) }
   }
 
   return {
-    RATINGS, DEFAULT_CFG, DEFAULT_SLOTS,
+    RATINGS, DEFAULT_CFG, DEFAULT_SLOTS, EXTRA_SPOTS,
     loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
     defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },
