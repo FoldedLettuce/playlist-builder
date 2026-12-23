@@ -20,3 +20,4 @@ scripts/*.new
 scripts/*.bad
 __pycache__/
 *.pyc
+app_key.txt

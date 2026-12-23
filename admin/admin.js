@@ -153,7 +153,7 @@
   const ACTIONS = { MAP: 'use this TMDB ID or release date', IGNORE: 'never download it', ALLOW: 'download it even though it would be skipped', KEEP: 'never delete it' }
   let ruleMsg = ''
   async function trailers() {
-    const d = await api('trailers')
+    const [d, pair] = await Promise.all([api('trailers'), api('pairing')])
     if (tab !== 'trailers') return
     const view = document.getElementById('view')
     const table = (name, extra) => {
@@ -168,12 +168,32 @@
     const btn = (slug, action, text) => (ruled(slug, action) ? `<span class="badge badge-success">${action} on next run</span> ` : `<button class="btn btn-sm btn-outline-primary mr-1" data-rule="${action}" data-slug="${esc(slug)}">${text}</button>`)
     const count = (name) => (d.tabs[name] ? d.tabs[name].rows.filter((r) => r.some((x) => x !== '') && !/:$/.test(r[0])).length : 0)
     const box = (name, title, open, extra) => `<details class="card mb-2" ${open ? 'open' : ''}><summary class="card-header py-2"><b>${title}</b> <span class="text-muted small">(${count(name)})</span></summary><div class="card-body p-2">${table(name, extra)}</div></details>`
+    const when = (t) => esc(new Date(t).toLocaleString())
+    const pairHtml = `<div class="card mb-3" id="pairing"><div class="card-body p-2">
+      ${pair.pending.map((k) => `<div class="alert alert-warning py-2 mb-2"><b>${esc(k.name)}</b> wants to connect (${esc(k.ip)}, ${when(k.askedAt)}). Its code is <b class="mono" style="font-size:1.2rem">${k.code}</b>. Only approve it if Discord shows the same code.
+        <button class="btn btn-sm btn-success ml-2" data-approve="${k.id}">Codes match, approve</button> <button class="btn btn-sm btn-outline-danger" data-unpair="${k.id}">Reject</button></div>`).join('')}
+      ${pair.paired.map((k) => `<div><span class="status-ok">&#10003;</span> Connected: <b>${esc(k.name)}</b> <span class="mono small">${k.code}</span> <span class="small text-muted">${k.lastSeen ? 'last seen ' + when(k.lastSeen) : 'approved, connects on its next run'}</span> <button class="btn btn-sm btn-outline-danger ml-2" data-unpair="${k.id}">Disconnect</button></div>`).join('')}
+      ${pair.open ? (pair.pending.length ? '' : '<div class="small text-muted">Waiting for the theatre PC to ask. It does that on its next run (every 15 minutes) and posts its code to Discord.</div>') : `<button class="btn btn-sm btn-outline-secondary mt-1" data-pairopen>Pair a computer</button> <span class="small text-muted">New computers can't ask right now. This opens it for an hour.</span>`}</div></div>`
+    const wirePairing = () => {
+      const go = async (method, body) => {
+        try {
+          await api('pairing', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        } catch (e) {
+          alert(e.message)
+        }
+        trailers()
+      }
+      view.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => go('POST', { approve: b.dataset.approve })))
+      view.querySelectorAll('[data-pairopen]').forEach((b) => b.addEventListener('click', () => go('POST', { open: true })))
+      view.querySelectorAll('[data-unpair]').forEach((b) => b.addEventListener('click', () => confirm('Remove this computer? It can\'t upload anymore until it is paired again.') && go('DELETE', { id: b.dataset.unpair })))
+    }
     const seen = d.scriptSeen ? `Script last ran ${esc(new Date(d.scriptSeen).toLocaleString())}` : 'The script has not checked in yet'
     if (!Object.keys(d.tabs).length) {
-      view.innerHTML = `<div class="alert alert-info">Nothing uploaded yet. The script sends its lists here on its next run (every 15 minutes). ${seen}.</div>`
+      view.innerHTML = `${pairHtml}<div class="alert alert-info">Nothing uploaded yet. The script sends its lists here on the first run after it is connected. ${seen}.</div>`
+      wirePairing()
       return
     }
-    view.innerHTML = `<div class="small text-muted mb-2">${seen}. Rule changes apply on the next run.</div>
+    view.innerHTML = `${pairHtml}<div class="small text-muted mb-2">${seen}. Rule changes apply on the next run.</div>
       ${box('Needs Review', 'Needs review', true, (r) => btn(r[0], 'MAP', 'Set TMDB ID') + btn(r[0], 'IGNORE', 'Ignore'))}
       ${box('Download', 'To download', true)}${box('Delete', 'To delete', true)}
       ${box('Auto-Ignored', 'Skipped automatically', false, (r) => btn(r[0], 'ALLOW', 'Download anyway'))}
@@ -200,6 +220,7 @@
       await trailers()
       window.scrollTo(0, y)
     }
+    wirePairing()
     const form = document.getElementById('ruleForm')
     form.addEventListener('submit', (e) => {
       e.preventDefault()

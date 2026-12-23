@@ -11,8 +11,8 @@
   let state = loadState()
   const openPlaylists = new Set()
   let lastPlan = null
-  let recent = [] // trailers of recently saved playlists, from /api/recent
-  let livePlans = [] // saved plans that still count, from /api/recent
+  let recent = [] // trailers of recently saved playlists, from /data/recent
+  let livePlans = [] // saved plans that still count, from /data/recent
   let noteText = ''
   let draftRev = null // revision of the shared draft this page is based on, null = not talking to the server yet
   let draftSent = '' // the state the server has, as text
@@ -84,7 +84,7 @@
     if (draftRev === null || json === draftSent || draftNote === conflictNote) return
     sending = true
     try {
-      const r = await fetch('api/draft', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: `{"rev":${draftRev},"state":${json}}` })
+      const r = await fetch('data/draft', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: `{"rev":${draftRev},"state":${json}}` })
       if (r.status === 409) {
         draftNote = conflictNote
         return showDraftNote()
@@ -105,7 +105,7 @@
   }
   const showDraftNote = () => (document.getElementById('draftNote').innerHTML = draftNote)
   async function getDraft() {
-    const r = await fetch('api/draft', { credentials: 'same-origin' })
+    const r = await fetch('data/draft', { credentials: 'same-origin' })
     if (!r.ok) throw new Error('HTTP ' + r.status)
     return r.json()
   }
@@ -215,7 +215,7 @@
     const btn = document.getElementById('refreshBtn')
     btn.disabled = true
     try {
-      const r = await fetch('api/rows' + (force ? '?refresh=1' : ''), { credentials: 'same-origin' })
+      const r = await fetch('data/rows' + (force ? '?refresh=1' : ''), { credentials: 'same-origin' })
       if (!r.ok) throw new Error('HTTP ' + r.status)
       meta = await r.json()
       ctx = PB.loadData(meta.rows)
@@ -238,7 +238,7 @@
 
   async function loadRecent() {
     try {
-      const r = await fetch('api/recent?today=' + todayISO(), { credentials: 'same-origin' })
+      const r = await fetch('data/recent?today=' + todayISO(), { credentials: 'same-origin' })
       if (r.ok) {
         const j = await r.json()
         recent = j.playlists || []
@@ -379,7 +379,7 @@
     const msg = document.getElementById('saveMsg')
     if (msg) msg.textContent = 'Saving…'
     try {
-      const r = await fetch('api/plans', {
+      const r = await fetch('data/plans', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },

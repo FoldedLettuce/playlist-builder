@@ -17,7 +17,7 @@ Stack: Node 22 (built-in `node:sqlite`, so Node must be 22.13 or newer), Express
     npm test         # engine + server tests, must be green before any commit
     python3 -m unittest discover -s scripts -p "test_*.py"   # trailer script tests, CI runs these too
 
-Real data arrives by itself: the trailer script uploads it to `POST /api/in-use` (needs `API_TOKEN`). `DATA_SOURCE=sheet` with `SHEET_ID` and a `service-account.json` is only the fallback until the first upload.
+Real data arrives by itself: the trailer script uploads it to `POST /api/script` (after its computer was approved on the admin page). `DATA_SOURCE=sheet` with `SHEET_ID` and a `service-account.json` is only the fallback until the first upload.
 
 ## Layout
 
@@ -25,7 +25,7 @@ Real data arrives by itself: the trailer script uploads it to `POST /api/in-use`
 |---|---|
 | `public/engine.js` | ALL scheduling logic. Pure functions, no DOM, no network, no clock. Runs in the browser (`window.PB`) and in Node (`require`) |
 | `public/app.js`, `public/index.html` | Builder UI. Re-renders the whole page on every change. State is saved in `localStorage` key `pb-state-v1` |
-| `server.js` | Express server. CONFIG block at the top, sheet reader, `/api/rows`, `/api/plans`, `/healthz`, staff basic auth, admin routes |
+| `server.js` | Express server. CONFIG block at the top, sheet reader, `/data/rows`, `/data/plans`, `/healthz`, staff basic auth, admin routes |
 | `admin/` | Hidden admin page (served by `server.js` at `adminPath`, never from `public/`) |
 | `data/sample-rows.json` | Sample dataset in the `Playlist Data` tab shape. Real names and dates, PLACEHOLDER run lengths |
 | `tools/make_sample.py` | Regenerates the sample from the real `Current_Trailers.xlsx` |
@@ -42,7 +42,8 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 
 ### Script and app
 
-- One path, two methods, one token (`API_TOKEN` = `PLAYLIST_APP_TOKEN`). `GET /api/in-use` answers what the script needs (trailers in use, out of date playlists, slug rules, the `mark` of the last upload). `POST /api/in-use` takes the upload. It is one path on purpose, the Pangolin bypass rule already covers it.
+- Who gets in: a paired computer. The script makes its own secret (`app_key.txt` on the PC), sends only its sha256 to `POST /api/pair`, and posts a code to Discord. Liam compares the code on the admin page, Trailers, and approves. Asking is only possible while nothing ever connected, or for an hour after "Pair a computer". Never make approval automatic: the repo is public, so anybody can read how to ask. `API_TOKEN` = `PLAYLIST_APP_TOKEN` still works as a shared alternative.
+- One path, two methods. `GET /api/script` answers what the script needs (trailers in use, out of date playlists, slug rules, the `mark` of the last upload). `POST /api/script` takes the upload. Everything under `/api/` is script only and needs the key (only `/api/pair` answers without one), so Pangolin lets `/api/*` through and keeps the rest private. What the pages use is under `/data/` and has no login of its own when `APP_USER` is blank, so NEVER put a page route under `/api/`. `/api/in-use` is the old name and still works.
 - The script only uploads when its `mark` differs. The app refuses playlist data without rows or columns, so a bad run never empties the builder. A tab that is not sent keeps its last content.
 - Slug rules (`slug_rules`) live in the app and are edited on the admin page, Trailers. They came over from the sheet's Slug Rules tab once (`rules_ready`), that tab does nothing anymore.
 - The sheet still gets `Currently Downloaded` and the special ads, because the Printout is built from them, and the script still reads the Coke dates and special ads typed on the Printout. The other tabs hold one line saying the list moved. `SHEET_ALL_TABS=True` in the PC's `.env` brings them back, and so does an app outage longer than `SITE_GRACE_HOURS`.
@@ -58,7 +59,7 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 - Playlist names are `SVW## Title`. SV weeks run Monday to Sunday. Week 1 is the first Monday of the calendar year, so Mon 2026-11-23 is SVW47. A playlist splits at every SV week boundary and whenever an ad changes mid-week (second period is `.5`, then `.6`). A film that opens after a mid-week switch is still the `.5` playlist.
 - Ads are picked by role, date window, rating, and format. A row with `only_for_title` beats the regular row (this is how a feature-specific SV late ad like the Godzilla one works). A row whose `except_titles` lists the film is skipped for that film only. Two equally good matches raise an "ambiguous" warning.
 - Cross promo: other films playing at the same time with the same rating or LOWER always get their trailer on this film's playlist, released or not, and the auto count never cuts them. A PG-13 film gets the PG film's trailer. The PG film never gets the PG-13 trailer.
-- Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, a non-empty list with nothing usable falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. Trailers stay the same for a whole SV week and only for that SV week. A held-over film whose new run starts in the middle of an SV week reuses the trailers (and taken out clips) of the saved playlist from that same SV week, read from `GET /api/recent` (staff login), so nobody has to rebuild an SVW playlist halfway through. The next SV week gets fresh picks. A mid-week ad change (`.5`) keeps the trailers too. That only works for plans that were saved with "Save this plan".
+- Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, a non-empty list with nothing usable falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. Trailers stay the same for a whole SV week and only for that SV week. A held-over film whose new run starts in the middle of an SV week reuses the trailers (and taken out clips) of the saved playlist from that same SV week, read from `GET /data/recent` (staff login), so nobody has to rebuild an SVW playlist halfway through. The next SV week gets fresh picks. A mid-week ad change (`.5`) keeps the trailers too. That only works for plans that were saved with "Save this plan".
 - Hand edits: every clip except the feature can be taken out (`film.removed`, slot ids) and any clip can be added with a name and length (`film.extras`, spots in `EXTRA_SPOTS`). Any edit that touches the preshow locks the trailer list as it is, so a deleted trailer is NEVER replaced automatically. An empty `trailerKeys` list means no trailers on purpose. Trailer edits and taken out clips belong to one SV week (`film.weeks`, keyed by its Monday). Added clips go on every playlist of that film in the run. A cue whose clip was removed moves to the next clip that can carry it. Clips after the feature count toward the show end and turnaround. A held-over film keeps the added clips of its saved earlier run.
 - Short on time: when a turnaround is still under 15 minutes after trying the swap, trailers are cut one at a time down to one (least useful first, films also playing here last). Only if it is still under 5 minutes, the late SV ad goes (Screenvision allows that when short on time), then the last trailer. Always shown as a warning. Hand-edited playlists and a set trailer count are never cut unless the user clicks "Cut it down for me" (`canTrim`).
 - Closed days (`state.closed`, `input.closed`): no shows on them, the repeat count stops before them, and they never make an extra playlist.
@@ -80,11 +81,11 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 
 - "Save this plan" writes a permanent snapshot to SQLite at `db/history.db`. Plans can never be edited or deleted. SQLite triggers enforce it, and there is no delete or update endpoint. Never add one. Schema changes must be additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
 - Replacing: a new save can take over from older plans (`plan_replaced`, insert only). The old plan stays as it was and stops counting from the new plan's first day (`livePlans()`).
-- The shared draft (`draft` table, `/api/draft`) is one row that is overwritten all the time. It is not history. A save needs the current `rev`, so two computers never overwrite each other silently.
-- `GET /api/in-use` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
+- The shared draft (`draft` table, `/data/draft`) is one row that is overwritten all the time. It is not history. A save needs the current `rev`, so two computers never overwrite each other silently.
+- `GET /api/script` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
 - Sample data must never be saved (`canSave` is false unless `ALLOW_SAMPLE_SAVE=1`, which is for tests only).
 - The admin page has its own password, a signed httpOnly cookie, a rate limit, and a configurable path. No `adminPassword` means no admin routes at all. Do not weaken any of that.
-- Google credentials stay on the server. `/api/rows` is the only sheet data the browser can ask for. The trailer lists and rules are admin only.
+- Google credentials stay on the server. `/data/rows` is the only sheet data the browser can ask for. The trailer lists and rules are admin only.
 
 ## Conventions
 

@@ -31,6 +31,8 @@ Usage
 import argparse
 import email
 import ftplib
+import socket
+import secrets
 import hashlib
 import imaplib
 import io
@@ -81,7 +83,8 @@ TMDB_TOKEN = ""                      # <- put the real value in .env (never comm
 # A trailer that is in a playlist that is still running or scheduled is NEVER put on the delete list, even if it is old
 # or a newer version exists. It is held back until the playlist's last day. Leave blank = no protection (a warning is logged).
 PLAYLIST_APP_URL = ""              # <- https://your-app-address  (no trailing slash)
-PLAYLIST_APP_TOKEN = ""            # <- same text as API_TOKEN in the app's .env
+PLAYLIST_APP_TOKEN = ""            # <- optional. Blank = this PC makes its own key and asks to be approved on the app's admin page
+PLAYLIST_APP_DEFAULT = "https://playlist-builder.foldedlettuce.xyz"      # used while PLAYLIST_APP_URL is blank
 # The app also gets everything the script knows (playlist data, the trailer lists) and holds the Slug Rules.
 # Once that works the sheet only gets what the Printout is made of. True = keep filling every tab of the sheet as well.
 SHEET_ALL_TABS = False
@@ -2249,19 +2252,79 @@ def build_plan(S, rules, inst_by_host):
 # ===================================================================================================
 #  KEEP RULE: never delete a trailer that is in a running or scheduled playlist
 # ===================================================================================================
-def fetch_in_use():
-    """Asks the playlist app which trailers are in playlists that are still running or scheduled.
-    Returns (dict dcp name -> last playing day 'YYYY-MM-DD', error text or ''). Returns (None, '') when it is not set up."""
-    if not PLAYLIST_APP_URL or not PLAYLIST_APP_TOKEN:
-        return None, ""
+def app_url():
+    return (PLAYLIST_APP_URL or PLAYLIST_APP_DEFAULT).rstrip("/")
+
+
+def app_key():
+    """This PC's own secret for the app. Made once, never leaves the PC except to log in to the app over HTTPS."""
+    path = os.path.join(DATA, "app_key.txt")
     try:
-        url = PLAYLIST_APP_URL.rstrip("/") + "/api/in-use?today=" + today().isoformat()
-        d = http_json(url, headers={"Authorization": "Bearer " + PLAYLIST_APP_TOKEN}, timeout=20)
-        RUN["site"] = d
-        RUN["stale"] = ["%s (plan #%s): %s" % (p.get("playlist"), p.get("planId"), p.get("text")) for p in d.get("problems", [])]
-        return {t["cpl"]: t.get("lastDay", "") for t in d.get("trailers", []) if t.get("cpl")}, ""
+        with open(path, encoding="ascii") as fh:
+            key = fh.read().strip()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_hex(32)
+    with open(path, "w", encoding="ascii") as fh:
+        fh.write(key)
+    return key
+
+
+def ask_to_pair(S, dry=False):
+    """Asks the app to accept this PC. Somebody has to approve it on the admin page, where the code must match the one
+    posted to Discord here. Returns a text for the log."""
+    ident = hashlib.sha256(app_key().encode()).hexdigest()
+    code = ("%s-%s" % (ident[:4], ident[4:8])).upper()
+    if dry:
+        return "not connected to the playlist app yet"
+    try:
+        d = http_json(app_url() + "/api/pair", {"id": ident, "name": socket.gethostname()}, timeout=20)
+        status = d.get("status")
     except Exception as e:
-        return {}, "could not reach the playlist app (%s)" % e
+        return "not connected to the playlist app, and it cannot be asked (%s). Is /api/* allowed through the proxy?" % e
+    if status == "pending" and S.get("pair_told") != today().isoformat():
+        if main_post(S, "**Connect this PC to the playlist builder**\nOpen the admin page, Trailers. If the code there is `%s`, click approve. "
+                        "If you see a different code, reject it, that is not this PC." % code):
+            S["pair_told"] = today().isoformat()
+    return "waiting to be approved on the playlist app's admin page (code %s)" % code
+
+
+def _app_get(path, token):
+    d = http_json(app_url() + path + "?today=" + today().isoformat(), headers={"Authorization": "Bearer " + token}, timeout=20)
+    if not isinstance(d, dict) or "trailers" not in d:
+        raise RuntimeError("unexpected answer")
+    d["path"], d["token"] = path, token
+    return d
+
+
+def fetch_in_use(S=None, dry=False):
+    """Asks the playlist app which trailers are in playlists that are still running or scheduled.
+    Returns (dict dcp name -> last playing day 'YYYY-MM-DD', error text or ''). Returns (None, '') while it never worked."""
+    S = {} if S is None else S
+    RUN.pop("site", None)
+    if not app_url():
+        return None, ""
+    err = None
+    for token in [t for t in (PLAYLIST_APP_TOKEN, app_key()) if t]:
+        for path in ("/api/script", "/api/in-use"):        # the second is the old name, for a proxy that only knows that one
+            try:
+                d = _app_get(path, token)
+            except Exception as e:
+                err = err or e
+                continue
+            RUN["site"] = d
+            S["app_connected"] = True
+            RUN["stale"] = ["%s (plan #%s): %s" % (p.get("playlist"), p.get("planId"), p.get("text")) for p in d.get("problems", [])]
+            return {t["cpl"]: t.get("lastDay", "") for t in d.get("trailers", []) if t.get("cpl")}, ""
+    refused = getattr(err, "code", None) in (401, 403, 404)
+    if refused or not S.get("app_connected"):
+        RUN["pairing"] = ask_to_pair(S, dry)
+        log("Playlist app: " + RUN["pairing"])
+    if not S.get("app_connected"):
+        return None, ""
+    return {}, "could not reach the playlist app (%s)" % err
 
 
 def site_upload(S, tabs, rules=None):
@@ -2276,7 +2339,7 @@ def site_upload(S, tabs, rules=None):
         if rules is not None and d.get("rules") is None:
             body["rules"] = rules
         try:
-            http_json(PLAYLIST_APP_URL.rstrip("/") + "/api/in-use", body, headers={"Authorization": "Bearer " + PLAYLIST_APP_TOKEN}, timeout=60)
+            http_json(app_url() + d["path"], body, headers={"Authorization": "Bearer " + d["token"]}, timeout=60)
         except Exception as e:
             RUN["site_up"] = "FAILED"
             log("Upload to the playlist app FAILED: %s" % e)
@@ -3260,7 +3323,7 @@ def run_cycle(dry=False):
     started = time.time()
     try:
         # ---- rules from the sheet (falls back to the last copy we saw) ----
-        in_use, in_use_err = fetch_in_use()
+        in_use, in_use_err = fetch_in_use(S, dry)
         site = RUN.get("site") or {}
         rows, sheet_rules = S.get("rules_cache", []), None
         if site.get("rules") is not None:                  # the app has them, the Slug Rules tab does not count anymore
@@ -3338,7 +3401,7 @@ def run_cycle(dry=False):
             S["stale_last"] = RUN.pop("stale", [])
         plan["stale"] = S.get("stale_last", [])
         if in_use is None and not in_use_err:
-            problems.append("trailer keep rule is off (PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN are blank)")
+            problems.append("trailer keep rule is off, %s" % RUN.get("pairing", "no playlist app is set"))
         elif in_use_err:
             problems.append("trailer keep rule: " + in_use_err)
         elif plan["kept"]:
@@ -3501,12 +3564,10 @@ def run_check():
                 ", ".join(pr["gpg_titles"]) or "none"))
         except Exception as e:
             line("Printout block", False, "%s  (paste the newest TrailerManager.gs into the sheet and redeploy)" % e)
-    if PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN:
-        _, err = fetch_in_use()
-        d = RUN.get("site") or {}
-        line("Playlist app", not err, err or ("reachable, %s" % ("takes uploads" if d.get("upload") else "but it is an older version without uploads")))
-    else:
-        line("Playlist app", False, "PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN are blank in .env")
+    _, err = fetch_in_use(dry=True)
+    d = RUN.get("site")
+    line("Playlist app", bool(d), "%s at %s, %s" % (app_url(), d["path"], "takes uploads" if d.get("upload") else "but it is an older version without uploads")
+         if d else (err or RUN.get("pairing", "not set")))
     d = tmdb_get("configuration")
     line("TMDB", bool(d), "" if d else "no answer (token wrong or no internet)")
     readers = [n for n, f in (("pdftotext", lambda: shutil.which("pdftotext")),
