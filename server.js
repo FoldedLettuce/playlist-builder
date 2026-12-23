@@ -4,6 +4,8 @@
  * - GET  /api/rows   rows of the "Playlist Data" tab (Google service account, creds never reach the browser)
  * - POST /api/plans  save a plan snapshot to the permanent history database
  * - GET  /api/recent  trailers of recently saved playlists (the builder reuses them when a film is held over)
+ * - GET/PUT /api/draft  the plan being worked on, shared between computers
+ * - GET  /api/in-use  for the trailer script: trailers in live playlists, and saved playlists that are out of date
  * - <adminPath>      hidden admin page (own password) to browse saved plans, export, and read the roadmap
  *
  * Everything you need to edit is in the CONFIG block below.
@@ -12,6 +14,7 @@ const express = require('express')
 const path = require('path')
 const fs = require('fs')
 const crypto = require('crypto')
+const PB = require('./public/engine.js')
 
 /* ============================== CONFIG ============================== */
 const CONFIG = {
@@ -118,6 +121,18 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS plans_no_delete BEFORE DELETE ON plans BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
   CREATE TRIGGER IF NOT EXISTS plans_no_update BEFORE UPDATE ON plans BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
   CREATE TRIGGER IF NOT EXISTS plan_playlists_no_delete BEFORE DELETE ON plan_playlists BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
+  -- a newer plan can take over from an older one. The old plan stays in the history untouched, it just stops counting
+  -- from the new plan's first day on.
+  CREATE TABLE IF NOT EXISTS plan_replaced (
+    old_id INTEGER NOT NULL REFERENCES plans(id),
+    new_id INTEGER NOT NULL REFERENCES plans(id),
+    from_date TEXT NOT NULL,
+    PRIMARY KEY (old_id, new_id)
+  );
+  CREATE TRIGGER IF NOT EXISTS plan_replaced_no_delete BEFORE DELETE ON plan_replaced BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
+  CREATE TRIGGER IF NOT EXISTS plan_replaced_no_update BEFORE UPDATE ON plan_replaced BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
+  -- the plan being worked on right now, one row, overwritten all the time. Not part of the history.
+  CREATE TABLE IF NOT EXISTS draft (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL, saved_at TEXT NOT NULL, state_json TEXT NOT NULL);
   CREATE TRIGGER IF NOT EXISTS plan_shows_no_delete BEFORE DELETE ON plan_shows BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
 `)
 
@@ -161,19 +176,43 @@ async function readSheet() {
   })
 }
 
+async function getRows(force) {
+  if (!force && cache.payload && Date.now() - cache.at < CONFIG.cacheSeconds * 1000) return cache.payload
+  let rows
+  if (CONFIG.dataSource === 'sheet') rows = await readSheet()
+  else rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'sample-rows.json'), 'utf8'))
+  cache = { at: Date.now(), payload: { source: CONFIG.dataSource, fetchedAt: new Date().toISOString(), rows, canSave: CONFIG.dataSource !== 'sample' || CONFIG.allowSampleSave } }
+  return cache.payload
+}
+
 app.get('/api/rows', async (req, res) => {
   try {
-    const force = req.query.refresh === '1'
-    if (!force && cache.payload && Date.now() - cache.at < CONFIG.cacheSeconds * 1000) return res.json(cache.payload)
-    let rows
-    if (CONFIG.dataSource === 'sheet') rows = await readSheet()
-    else rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'sample-rows.json'), 'utf8'))
-    cache = { at: Date.now(), payload: { source: CONFIG.dataSource, fetchedAt: new Date().toISOString(), rows, canSave: CONFIG.dataSource !== 'sample' || CONFIG.allowSampleSave } }
-    res.json(cache.payload)
+    const payload = await getRows(req.query.refresh === '1')
+    const seen = db.prepare("SELECT value FROM settings WHERE key = 'script_seen'").get()
+    res.json(Object.assign({}, payload, { scriptSeen: seen ? seen.value : null }))
   } catch (e) {
     console.error(e)
     res.status(502).json({ error: 'Could not read the sheet. Check the server log.' }) // never leak internals
   }
+})
+
+/* -------------------------------------------------------- shared draft */
+app.get('/api/draft', (req, res) => {
+  const d = db.prepare('SELECT rev, saved_at, state_json FROM draft WHERE id = 1').get()
+  res.set('Cache-Control', 'no-store')
+  res.json(d ? { rev: d.rev, savedAt: d.saved_at, state: JSON.parse(d.state_json) } : { rev: 0, state: null })
+})
+// rev = the draft this edit started from. If somebody else saved in between, nothing is overwritten and the caller gets a 409.
+app.put('/api/draft', express.json({ limit: '1mb' }), (req, res) => {
+  if (CONFIG.dataSource === 'sample' && !CONFIG.allowSampleSave) return res.status(409).json({ error: 'sample' })
+  const b = req.body || {}
+  if (!b.state || !Array.isArray(b.state.films) || !Array.isArray(b.state.slots)) return res.status(400).json({ error: 'Missing state' })
+  const cur = db.prepare('SELECT rev FROM draft WHERE id = 1').get()
+  const rev = cur ? cur.rev : 0
+  if (Number(b.rev) !== rev) return res.status(409).json({ error: 'conflict', rev })
+  db.prepare('INSERT INTO draft (id, rev, saved_at, state_json) VALUES (1, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, saved_at = excluded.saved_at, state_json = excluded.state_json')
+    .run(rev + 1, new Date().toISOString(), JSON.stringify(b.state))
+  res.json({ rev: rev + 1 })
 })
 
 /* ---------------------------------------------------------- save a plan */
@@ -203,6 +242,10 @@ app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
       const insSh = db.prepare('INSERT INTO plan_shows VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       for (const s of plan.schedule)
         insSh.run(id, str(s.playlist, 300), Number(s.screen) || 0, str(s.showtime, 8), str(s.startDate, 10), str(s.endDate, 10), str(s.startClock, 8), str(s.featureStart, 8), str(s.featureEnd, 8), str(s.showEnd, 8), s.ok ? 1 : 0)
+      const starts = plan.playlists.map((p) => str(p.start, 10)).sort()
+      const old = db.prepare('SELECT id FROM plans WHERE id = ? AND id < ?')
+      const insRep = db.prepare('INSERT OR IGNORE INTO plan_replaced VALUES (?,?,?)')
+      for (const x of Array.isArray(b.replaces) ? b.replaces.slice(0, 20) : []) if (old.get(Number(x) || 0, id)) insRep.run(Number(x), id, starts[0])
       db.exec('COMMIT')
       res.json({ id, savedAt })
     } catch (e) {
@@ -215,41 +258,68 @@ app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
   }
 })
 
+/* ------------------------------------------------------- live saved plans */
+const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))
+const dayOr = (v) => (isDay(v) ? String(v) : new Date().toISOString().slice(0, 10))
+
+// Saved plans as they count today, newest first. A plan that was replaced only counts up to the day before the new one starts.
+function livePlans(today, daysBack) {
+  const cut = new Map()
+  for (const r of db.prepare('SELECT old_id, from_date FROM plan_replaced').all()) if (!cut.has(r.old_id) || r.from_date < cut.get(r.old_id)) cut.set(r.old_id, r.from_date)
+  const out = []
+  for (const r of db.prepare(`SELECT id, saved_at, label, plan_json FROM plans WHERE saved_at >= date(?, '-${Number(daysBack)} days') ORDER BY id DESC`).all(today)) {
+    let plan
+    try {
+      plan = JSON.parse(r.plan_json)
+    } catch (e) {
+      continue
+    }
+    const from = cut.get(r.id)
+    const last = from ? PB.util.addDays(from, -1) : null
+    const clip = (x, a, b) => (last && x[b] > last ? Object.assign({}, x, { [b]: last }) : x)
+    const keep = (x, a) => x[a] && (!last || x[a] <= last)
+    const playlists = (plan.playlists || []).filter((p) => p.title && p.end && keep(p, 'start')).map((p) => clip(p, 'start', 'end'))
+    const schedule = (plan.schedule || []).filter((x) => x.endDate && keep(x, 'startDate')).map((x) => clip(x, 'startDate', 'endDate'))
+    if (playlists.length) out.push({ id: r.id, savedAt: r.saved_at, label: r.label, playlists, schedule, closed: plan.closed || [] })
+  }
+  return out
+}
+
 /* ------------------------------------------------ recent playlists (builder) */
-// Only what the builder needs to remember a held over film: title, run dates, the trailers it had, and clips added by hand.
-// Read-only and behind the staff login like everything else.
+// What the builder needs from earlier plans: trailers and hand edits of a held over film, the clip list for the
+// "what changed" view, and which plans a new save would replace. Read-only and behind the staff login like everything else.
 app.get('/api/recent', (req, res) => {
   try {
-    const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || '')) ? String(req.query.today) : new Date().toISOString().slice(0, 10)
-    const rows = db.prepare("SELECT id, saved_at, plan_json FROM plans WHERE saved_at >= date(?, '-90 days') ORDER BY id DESC LIMIT 60").all(today)
+    const today = dayOr(req.query.today)
     const playlists = []
-    for (const r of rows) {
-      let plan
-      try {
-        plan = JSON.parse(r.plan_json)
-      } catch (e) {
-        continue
-      }
-      for (const pl of plan.playlists || []) {
-        if (!pl.title || !pl.start || !pl.end) continue
+    const plans = livePlans(today, 90).slice(0, 60)
+    for (const p of plans)
+      for (const pl of p.playlists)
         playlists.push({
-          planId: r.id,
-          savedAt: r.saved_at,
+          planId: p.id,
+          savedAt: p.savedAt,
           title: str(pl.title, 200),
           name: str(pl.name, 300),
           start: str(pl.start, 10),
           end: str(pl.end, 10),
+          rating: str(pl.rating, 10),
+          framing: str(pl.framing, 10),
+          screens: pl.screens || [],
+          closed: p.closed,
+          items: (pl.items || []).map((it) => ({ slot: str(it.slot, 40), kind: str(it.kind, 20), label: str(it.label, 200), cpl: str(it.cpl, 300), runtimeSec: Number(it.runtimeSec) || 0, cues: it.cues || [] })),
           trailers: (pl.items || [])
             .filter((it) => it.kind === 'trailer' && it.cpl)
             .map((it) => ({ key: str(it.trailerKey, 200), cpl: str(it.cpl, 300), label: str(it.label, 200) })),
-          removed: (pl.removed || []).map((x) => str(x.slot, 40)),
+          removed: (pl.removed || []).map((x) => ({ slot: str(x.slot, 40) })),
           extras: (pl.items || [])
             .filter((it) => it.kind === 'extra')
             .map((it) => ({ label: str(it.label, 200), cpl: str(it.cpl, 300), runtime: Number(it.runtimeSec) || 0, where: str(it.where, 20) })),
         })
-      }
-    }
-    res.json({ today, playlists })
+    res.json({
+      today,
+      playlists,
+      plans: plans.map((p) => ({ id: p.id, label: p.label, start: p.playlists.map((x) => x.start).sort()[0], end: p.playlists.map((x) => x.end).sort().slice(-1)[0] })),
+    })
   } catch (e) {
     console.error(e)
     res.status(500).json({ error: 'Could not read the history. Check the server log.' })
@@ -258,23 +328,20 @@ app.get('/api/recent', (req, res) => {
 
 /* ------------------------------------------------- trailers in use (script) */
 // Which trailers are in a saved playlist that is still running or scheduled. The trailer script reads this so it never
-// puts those on its delete list. Read-only, token protected, and it sits before the staff login so the script can reach it.
-app.get('/api/in-use', (req, res) => {
+// puts those on its delete list. Also lists saved playlists that no longer match the sheet, the script posts those to Discord.
+// Token protected, and it sits before the staff login so the script can reach it.
+app.get('/api/in-use', async (req, res) => {
   if (!CONFIG.apiToken) return res.status(404).end()
   const h = req.headers.authorization || ''
   if (!h.startsWith('Bearer ') || !safeEq(h.slice(7), CONFIG.apiToken)) return res.status(401).json({ error: 'bad token' })
-  const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || '')) ? String(req.query.today) : new Date().toISOString().slice(0, 10)
+  const today = dayOr(req.query.today)
+  // the script calls this on every run, so this is also how the page knows the script is alive
+  db.prepare("INSERT INTO settings (key, value) VALUES ('script_seen', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(new Date().toISOString())
   const found = new Map()
-  const rows = db.prepare("SELECT id, plan_json FROM plans WHERE saved_at >= date(?, '-120 days') ORDER BY id").all(today)
-  for (const r of rows) {
-    let plan
-    try {
-      plan = JSON.parse(r.plan_json)
-    } catch (e) {
-      continue
-    }
-    for (const pl of plan.playlists || []) {
-      if (!pl.end || pl.end < today) continue
+  const live = livePlans(today, 120)
+  for (const p of live.slice().reverse())
+    for (const pl of p.playlists) {
+      if (pl.end < today) continue
       for (const it of pl.items || []) {
         if ((it.kind !== 'trailer' && it.kind !== 'extra') || !it.cpl) continue // a trailer can also be added by hand as an extra clip
         const t = found.get(it.cpl) || { cpl: it.cpl, label: it.label, lastDay: '', playlists: [] }
@@ -283,8 +350,16 @@ app.get('/api/in-use', (req, res) => {
         found.set(it.cpl, t)
       }
     }
+  const problems = []
+  try {
+    const ctx = PB.loadData((await getRows(false)).rows)
+    for (const p of live)
+      for (const pl of p.playlists)
+        for (const text of PB.savedProblems(ctx, null, pl, p.schedule.filter((x) => x.playlist === pl.name), p.closed, today)) problems.push({ planId: p.id, playlist: pl.name, text })
+  } catch (e) {
+    console.error('Out of date check skipped:', e.message) // the keep rule must never depend on the sheet
   }
-  res.json({ today, trailers: [...found.values()] })
+  res.json({ today, trailers: [...found.values()], problems: problems.slice(0, 50) })
 })
 
 /* ------------------------------------------------------------- admin page */
@@ -351,7 +426,8 @@ if (adminOn) {
     const rows = db
       .prepare(
         `SELECT p.id, p.saved_at, p.label, p.note, p.data_source, p.error_count, p.warn_count,
-                (SELECT group_concat(name, ' | ') FROM plan_playlists WHERE plan_id = p.id) AS playlists
+                (SELECT group_concat(name, ' | ') FROM plan_playlists WHERE plan_id = p.id) AS playlists,
+                (SELECT min(new_id) FROM plan_replaced WHERE old_id = p.id) AS replaced_by
          FROM plans p ORDER BY p.id DESC`
       )
       .all()

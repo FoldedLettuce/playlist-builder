@@ -37,8 +37,8 @@ Real data needs `DATA_SOURCE=sheet`, `SHEET_ID`, and a `service-account.json`. S
 ## Data contract
 
 The app reads ONE tab, `Playlist Data`, one row per CPL. Columns:
-`role, format, title, version, rating, release_date, start_date, end_date, cpl_name, runtime_sec, ffec_sec, only_for_title, notes, except_titles`.
-Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-DD HH:MM` theatre time, server serial in `notes`, plus one `(key list)` marker row), `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD`. Full meaning is in `SHEET_UPDATE_PROMPT.md`. `except_titles` is optional and is a comma list of films the ad must NOT play on (Geico skips Josephine). `trailer_automation.py` on the theatre PC writes this whole tab every run as plain text, nobody types in it. `loadData()` in the engine parses it and is forgiving about date formats (`YYYY-MM-DD` or `M/D/YYYY`) and durations (seconds or `H:MM:SS`).
+`role, format, title, version, rating, release_date, start_date, end_date, cpl_name, runtime_sec, ffec_sec, only_for_title, notes, except_titles, on_screens`.
+Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-DD HH:MM` theatre time, server serial in `notes`, plus one `(key list)` marker row), `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD`. Also `INGEST` (a trailer file that still has to be ingested, `on_screens` = where it already is). Full meaning is in `SHEET_UPDATE_PROMPT.md`. `on_screens` is `1`, `2` or `1,2`, blank means not reported and never raises anything. `except_titles` is optional and is a comma list of films the ad must NOT play on (Geico skips Josephine). `trailer_automation.py` on the theatre PC writes this whole tab every run as plain text, nobody types in it. `loadData()` in the engine parses it and is forgiving about date formats (`YYYY-MM-DD` or `M/D/YYYY`) and durations (seconds or `H:MM:SS`).
 
 ## Business rules (encoded in engine.js, locked in by tests)
 
@@ -53,6 +53,11 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 - Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, a non-empty list with nothing usable falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. Trailers stay the same for a whole SV week and only for that SV week. A held-over film whose new run starts in the middle of an SV week reuses the trailers (and taken out clips) of the saved playlist from that same SV week, read from `GET /api/recent` (staff login), so nobody has to rebuild an SVW playlist halfway through. The next SV week gets fresh picks. A mid-week ad change (`.5`) keeps the trailers too. That only works for plans that were saved with "Save this plan".
 - Hand edits: every clip except the feature can be taken out (`film.removed`, slot ids) and any clip can be added with a name and length (`film.extras`, spots in `EXTRA_SPOTS`). Any edit that touches the preshow locks the trailer list as it is, so a deleted trailer is NEVER replaced automatically. An empty `trailerKeys` list means no trailers on purpose. Trailer edits and taken out clips belong to one SV week (`film.weeks`, keyed by its Monday). Added clips go on every playlist of that film in the run. A cue whose clip was removed moves to the next clip that can carry it. Clips after the feature count toward the show end and turnaround. A held-over film keeps the added clips of its saved earlier run.
 - Short on time: when a turnaround is still under 15 minutes after trying the swap, trailers are cut one at a time down to one (least useful first, films also playing here last). Only if it is still under 5 minutes, the late SV ad goes (Screenvision allows that when short on time), then the last trailer. Always shown as a warning. Hand-edited playlists and a set trailer count are never cut unless the user clicks "Cut it down for me" (`canTrim`).
+- Closed days (`state.closed`, `input.closed`): no shows on them, the repeat count stops before them, and they never make an extra playlist.
+- Content: every clip has to be on the projector of each screen the playlist ends up on after a theatre swap (`checkContent()`). A missing feature is an error, anything else a warning.
+- Draft: when a week has no SV ads yet, the last known pair of that rating lends its LENGTH only (`standIn()`). The playlist is marked DRAFT and the missing ad stays an error.
+- Ready light: ads, content, key file (Keys folder on the PC), timing, key loaded (pasted from the GDC KDM page) and built right (total length or pasted playlist). The last two belong to the exact playlist content, any change resets built right.
+- What changed: compares with a saved playlist or an earlier one in the same plan (`diffPlaylists()`).
 - Changing a film's start date sets the end to the first Thursday after it (`endForStart()`, a Thursday start ends Wednesday so it stays inside the 7 day cap). Typing an end date yourself keeps it. The TOP film on the page sets the dates for every film. Changing any other film only changes that film.
 - Manual playlist calculator (`manualTimes()`): showtime + how far into the playlist the feature starts + pauses gives the playlist start, feature start and end, show end and credits cue.
 - Theatre assignment: default screens are #1 for 3:30 and 6:30, #2 for 4:00 and 7:00. If the turnaround before a preshow is under 15 minutes, try the swapped layout. If neither reaches 15, take the better one when it is at least 5 minutes and warn. Under 5 is an error that needs a manual call.
@@ -66,6 +71,9 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 ## History and admin (important)
 
 - "Save this plan" writes a permanent snapshot to SQLite at `db/history.db`. Plans can never be edited or deleted. SQLite triggers enforce it, and there is no delete or update endpoint. Never add one. Schema changes must be additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
+- Replacing: a new save can take over from older plans (`plan_replaced`, insert only). The old plan stays as it was and stops counting from the new plan's first day (`livePlans()`).
+- The shared draft (`draft` table, `/api/draft`) is one row that is overwritten all the time. It is not history. A save needs the current `rev`, so two computers never overwrite each other silently.
+- `GET /api/in-use` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
 - Sample data must never be saved (`canSave` is false unless `ALLOW_SAMPLE_SAVE=1`, which is for tests only).
 - The admin page has its own password, a signed httpOnly cookie, a rate limit, and a configurable path. No `adminPassword` means no admin routes at all. Do not weaken any of that.
 - Google credentials stay on the server. `/api/rows` is the only thing the browser can ask for.
@@ -110,6 +118,12 @@ There is no browser test suite. After UI edits, run `npm test`, then load the pa
 Rollback: set `image:` in the compose file to an older `:sha-xxxxxxx` tag and `docker compose up -d`. Remove the Watchtower label while pinned, or it will jump back to `latest`.
 
 The compose file, `.env.example`, and README have the setup steps. History lives in the `pb-db` Docker volume, so back it up (README has the command) and never run `docker compose down -v`.
+
+## Projectors and the delivery server
+
+- Nothing in this repo logs into or drives the GDC web UI. GDC has an API for third-party TMS, but its docs are not public and Liam does not want to ask for them. If real API access ever shows up, start read-only.
+- NEVER connect to the QNAP (the Deluxe delivery server), not from the script, the server or the page. The ingest list comes from emails and the projector scan.
+- `gdcFilter()` in `app.js` is a bookmarklet Liam clicks on the GDC page. It may only hide things on his screen. It must never click, load or send anything.
 
 ## Never
 

@@ -168,44 +168,58 @@
 
   // Every show needs a key for that exact CPL, made for the server of the screen it plays on (after any theatre swap),
   // and valid from the feature's start to its end.
+  /** What is wrong with the key for one show, or null when a key covers it. from and to are 'YYYY-MM-DD HH:MM'. */
+  function keyIssue(ctx, cfg, cplName, screenNo, from, to) {
+    if (!ctx.kdmListed) return null
+    const cpl = cplName.toLowerCase()
+    const screen = cfg.screens[screenNo]
+    const all = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
+    const mine = all.filter((k) => k.server === screen.kdm)
+    const covers = (k) => k.from <= from && k.to >= to
+    if (mine.some(covers)) return null
+    const where = `${screen.name} (${screen.kdm})`
+    if (mine.length) return `No valid key for ${where} at these times (keys on file run ${[...new Set(mine.map((k) => `${k.from} to ${k.to}`))].sort().join(', ')})`
+    if (all.some(covers)) return `No key for ${where}, only the other server has a valid one`
+    const slug = cpl.split('_')[0]
+    const other = ctx.kdms.some((k) => k.cpl.toLowerCase() !== cpl && k.cpl.toLowerCase().split('_')[0] === slug)
+    return `No key for ${cplName} on ${where}` + (other ? ' (there are keys for a different version of this film)' : '')
+  }
+  const stamp = (day, sec) => `${addDays(day, Math.floor(sec / 86400))} ${fmtClock(sec % 86400).slice(0, 5)}`
+
   function checkKeys(ctx, cfg, days, flag) {
-    if (!ctx.kdmListed) return
-    const stamp = (day, sec) => `${addDays(day, Math.floor(sec / 86400))} ${fmtClock(sec % 86400).slice(0, 5)}`
     const found = new Map()
     for (const dp of days) {
       for (const s of dp.shows) {
-        const cpl = s.film.feature.cpl.toLowerCase()
-        const screen = cfg.screens[s.screen]
-        const all = ctx.kdms.filter((k) => k.cpl.toLowerCase() === cpl)
-        const mine = all.filter((k) => k.server === screen.kdm)
-        const from = stamp(dp.day, s.featureStart)
-        const to = stamp(dp.day, Math.ceil(s.featureEnd))
-        const covers = (k) => k.from <= from && k.to >= to
-        if (mine.some(covers)) continue
-        const level = 'error'
-        const where = `${screen.name} (${screen.kdm})`
-        let text
-        if (mine.length) {
-          const windows = [...new Set(mine.map((k) => `${k.from} to ${k.to}`))].sort()
-          text = `No valid key for ${where} at these times (keys on file run ${windows.join(', ')})`
-        } else if (all.some(covers)) {
-          text = `No key for ${where}, only the other server has a valid one`
-        } else {
-          const slug = cpl.split('_')[0]
-          const other = ctx.kdms.some((k) => k.cpl.toLowerCase() !== cpl && k.cpl.toLowerCase().split('_')[0] === slug)
-          text = `No key for ${s.film.feature.cpl} on ${where}` + (other ? ' (there are keys for a different version of this film)' : '')
-        }
+        const text = keyIssue(ctx, cfg, s.film.feature.cpl, s.screen, stamp(dp.day, s.featureStart), stamp(dp.day, Math.ceil(s.featureEnd)))
+        if (!text) continue
         const id = `${s.pl.name}|${text}`
-        if (!found.has(id)) found.set(id, { level, text, pl: s.pl, shows: [] })
+        if (!found.has(id)) found.set(id, { text, pl: s.pl, shows: [] })
         found.get(id).shows.push(`${fmtShortDate(dp.day)} ${fmt12(s.showSec)}`)
       }
     }
     for (const f of found.values()) {
       const more = f.shows.length > 4 ? ` and ${f.shows.length - 4} more` : ''
       const text = `${f.text}. Affects ${f.shows.slice(0, 4).join(', ')}${more}`
-      f.pl.warnings.push({ level: f.level, text })
-      flag(f.level, `${f.pl.name}: ${text}`)
+      f.pl.warnings.push({ level: 'error', kind: 'keys', text })
+      flag('error', `${f.pl.name}: ${text}`)
     }
+  }
+
+  // Every clip has to be on the projector of each screen the playlist is built on (after any theatre swap).
+  // Clips the script did not report on (typed in by hand, older data) are left alone.
+  function checkContent(ctx, cfg, playlists, flag) {
+    for (const pl of playlists)
+      for (const n of [...pl.screens].sort()) {
+        const miss = pl.items.filter((it) => {
+          const c = ctx.clips.get(it.cpl)
+          return c && c.on && !c.on.includes(n)
+        })
+        if (!miss.length) continue
+        const level = miss.some((it) => it.kind === 'feature') ? 'error' : 'warn'
+        const text = `Not on ${cfg.screens[n].name} yet: ${miss.map((it) => it.label).join(', ')}`
+        pl.warnings.push({ level, kind: 'content', text })
+        flag(level, `${pl.name}: ${text}`)
+      }
   }
 
   function loadData(rawRows) {
@@ -219,6 +233,8 @@
     const trailerMap = new Map()
     const ads = []
     const kdms = []
+    const ingest = [] // what the script says still has to be ingested
+    const clips = new Map() // cpl -> { runtime, on } (on = screens that have it, null = not reported)
     let kdmListed = false // true once the trailer script reports its keys, so older data never raises false alarms
     const ROLES = ['SV_EARLY', 'SV_LATE', 'COKE', 'CHEVY', 'MARQUEE', 'PRESHOW', 'RATING_CARD']
 
@@ -234,7 +250,13 @@
         else if (from || to) warnings.push(`Row ${r._row}: KDM "${cpl}" has unreadable dates, ignored`)
         return
       }
+      const on = String(r.on_screens || '').split(',').map((x) => parseInt(x, 10)).filter(Boolean)
+      if (role === 'INGEST') {
+        if (cpl) ingest.push({ cpl, title: String(r.title || ''), notes: String(r.notes || ''), on })
+        return
+      }
       const runtime = parseDur(r.runtime_sec)
+      if (cpl) clips.set(cpl, { runtime, on: on.length ? on : null })
       const format = normFormat(r.format)
       if (role !== 'FEATURE' && role !== 'TRAILER' && !ROLES.includes(role)) {
         warnings.push(`Row ${r._row}: unknown role "${r.role}" ignored`)
@@ -315,7 +337,7 @@
     }
     const trailers = [...best.values()].sort((a, b) => a.order - b.order)
     features.sort((a, b) => (b.openDate || '').localeCompare(a.openDate || '') || a.title.localeCompare(b.title))
-    return { features, trailers, ads, warnings, kdms, kdmListed }
+    return { features, trailers, ads, warnings, kdms, kdmListed, ingest, clips }
   }
 
   /* ------------------------------------------------------------- ad lookup */
@@ -362,6 +384,16 @@
       card: findAd(ctx, 'RATING_CARD', date, r, want, t),
     }
   }
+  // The SV ads for a new week usually land Wednesday night. Until then the last known pair of that rating stands in, so
+  // there is a DRAFT to look at. It is never a real playlist: the missing ad stays an error until the real one shows up.
+  function standIn(ctx, role, date, rating) {
+    return (
+      ctx.ads
+        .filter((a) => a.role === role && !a.onlyFor && a.runtime != null && a.start && a.start < date && (!a.ratings || a.ratings.includes(rating)))
+        .sort((a, b) => b.start.localeCompare(a.start))[0] || null
+    )
+  }
+
   const adSig = (res) =>
     Object.keys(res)
       .map((k) => (res[k].ad ? res[k].ad.cpl : '-'))
@@ -466,6 +498,7 @@
    * film.extras are clips you added by hand: { id, label, cpl, runtime, where }.
    * When the clip that normally carries a cue is gone, the cue moves to the next clip that can carry it.
    */
+  const WAITING = 'not here yet'
   const EXTRA_SPOTS = {
     start: 'Before the SV ads',
     before_trailers: 'Before the trailers',
@@ -486,7 +519,7 @@
       }
       const it = Object.assign({ cues: [], note: '' }, o)
       if (it.runtime == null || isNaN(it.runtime)) {
-        warnings.push({ level: 'error', text: `No runtime for "${it.cpl || it.label}", so times are NOT reliable` })
+        warnings.push({ level: 'error', kind: 'timing', text: `No runtime for "${it.cpl || it.label}", so times are NOT reliable` })
         it.runtime = 0
         it.missing = true
       }
@@ -504,8 +537,12 @@
 
     add({ kind: 'black', slot: 'black_start', label: 'Black MOS 1min', cpl: cfg.names.blackStart, runtime: cfg.blackStartSec })
     extras('start')
-    if (A.early.ad) add({ kind: 'sv', slot: 'sv_early', label: 'SV ad (early)', cpl: A.early.ad.cpl, runtime: A.early.ad.runtime })
-    if (A.late.ad) add({ kind: 'sv', slot: 'sv_late', label: 'SV ad (late)', cpl: A.late.ad.cpl, runtime: A.late.ad.runtime })
+    let draft = false
+    for (const [res, role, slot, label] of [[A.early, 'SV_EARLY', 'sv_early', 'SV ad (early)'], [A.late, 'SV_LATE', 'sv_late', 'SV ad (late)']]) {
+      const est = res.ad ? null : standIn(ctx, role, seg.start, film.rating)
+      if (res.ad) add({ kind: 'sv', slot, label, cpl: res.ad.cpl, runtime: res.ad.runtime })
+      else if (est && add({ kind: 'sv', slot, label, cpl: `(${WAITING})`, runtime: est.runtime, waiting: true, note: `DRAFT, uses the length of ${est.cpl}` })) draft = true
+    }
     const afterSv = items.length // first clip that plays in the film's own framing
     let coke = null
     if (A.coke.ad) {
@@ -578,6 +615,7 @@
     const trailerSum = trItems.reduce((s, i) => s + i.runtime, 0)
     return {
       items,
+      draft, // true while a stand in length is used for an SV ad
       removed,
       afterSec: tc - feat.tc - feat.runtime, // everything after the feature: clips you added plus the closing black
       warnings,
@@ -658,7 +696,7 @@
 
   /* ------------------------------------------------------------ segments */
   function segmentsFor(ctx, cfg, film) {
-    const days = dateRange(film.start, film.end)
+    const days = film.days
     const segs = []
     for (const d of days) {
       const ads = adsOnDay(ctx, film, d)
@@ -688,7 +726,7 @@
       s.suffix = idx === 0 ? '' : '.' + (4 + idx)
       s.warnings = []
       const A = s.ads
-      const w = (level, text) => s.warnings.push({ level, text })
+      const w = (level, text) => s.warnings.push({ level, kind: 'ads', text })
       const gone = s.film.removed
       if (!A.early.ad && !gone.has('sv_early')) w('error', `No SV early ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
       if (!A.late.ad && !gone.has('sv_late')) w('error', `No SV late ad for ${film.rating} starting ${fmtShortDate(s.start)} (is it ingested and in the sheet?)`)
@@ -753,6 +791,7 @@
     const flag = (level, text) => {
       if (!flags.some((f) => f.text === text)) flags.push({ level, text })
     }
+    const closed = new Set(input.closed || []) // days the theatre is closed, no shows and no repeats on them
     const films = []
     for (const f of input.films || []) {
       if (!f.featureKey) continue
@@ -775,6 +814,11 @@
       }
       if (film.feature.runtime == null) {
         flag('error', `${film.title}: the sheet has no runtime for this feature`)
+        continue
+      }
+      film.days = dateRange(film.start, film.end).filter((d) => !closed.has(d))
+      if (!film.days.length) {
+        flag('error', `${film.title}: every day of the run is marked closed`)
         continue
       }
       film.segments = segmentsFor(ctx, cfg, film)
@@ -817,7 +861,7 @@
 
     // ---- per-day shows + theatre assignment
     const allDays = new Set()
-    films.forEach((f) => dateRange(f.start, f.end).forEach((d) => allDays.add(d)))
+    films.forEach((f) => f.days.forEach((d) => allDays.add(d)))
     const days = [...allDays].sort()
     const layOutDays = (flag) => {
       const dayPlans = []
@@ -940,8 +984,9 @@
     films.forEach((f) => f.segments.forEach((s) => playlists.push(s.playlist)))
     playlists.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title))
     for (const pl of playlists) pl.screenList = [...pl.screens].sort()
+    checkContent(ctx, cfg, playlists, flag)
     flags.sort((a, b) => ({ error: 0, warn: 1, info: 2 })[a.level] - ({ error: 0, warn: 1, info: 2 })[b.level])
-    return { cfg, films, playlists, schedule: entries, theater, flags }
+    return { cfg, films, playlists, schedule: entries, theater, flags, closed: [...closed].sort() }
   }
 
   /** Theatre assignment for one day. Mutates show.screen / gapBefore / status. */
@@ -1036,7 +1081,7 @@
         rating: pl.rating, framing: pl.framing, screens: pl.screenList,
         preshowSec: pl.preshowSec, featureTC: pl.featureTC, featureRuntimeSec: pl.featureRuntime,
         totalTC: pl.totalTC, totalWall: pl.totalWall, reliable: pl.reliable,
-        warnings: pl.warnings, removed: pl.removed,
+        warnings: pl.warnings, removed: pl.removed, draft: !!pl.draft,
         items: pl.items.map((it, i) => ({ n: i + 1, kind: it.kind, label: it.label, cpl: it.cpl, runtimeSec: it.runtime, tc: it.tc, wallSec: it.wall, cues: it.cues, note: it.note, trailerKey: it.trailerKey || '', slot: it.slot, where: it.where || '' })),
       })),
       schedule: plan.schedule.map((e) => ({
@@ -1053,7 +1098,185 @@
         })),
       })),
       flags: plan.flags,
+      closed: plan.closed,
     }
+  }
+
+  /* ----------------------------------------------- comparing and checking */
+  const longest = (a, b, same) => {
+    const t = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0))
+    for (let i = a.length - 1; i >= 0; i--)
+      for (let j = b.length - 1; j >= 0; j--) t[i][j] = same(a[i], b[j]) ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1])
+    const pairs = []
+    for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+      if (same(a[i], b[j])) pairs.push([i++, j++])
+      else if (t[i + 1][j] >= t[i][j + 1]) i++
+      else j++
+    }
+    return pairs
+  }
+  const cueKey = (it) => (it.cues || []).map((c) => c.label + '@' + Math.round(c.at || 0)).join('|')
+
+  /**
+   * What to do to turn an existing playlist into this one. Both are lists of { cpl, label, cues }.
+   * Returns steps top to bottom: { op: 'remove' | 'add' | 'cues', item, after } and how many clips stay.
+   */
+  function diffPlaylists(from, to) {
+    const pairs = longest(from, to, (a, b) => a.cpl === b.cpl)
+    const keptFrom = new Set(pairs.map((p) => p[0]))
+    const match = new Map(pairs.map((p) => [p[1], p[0]]))
+    const steps = from.filter((_, i) => !keptFrom.has(i)).map((item) => ({ op: 'remove', item }))
+    to.forEach((item, j) => {
+      if (!match.has(j)) steps.push({ op: 'add', item, after: j ? to[j - 1] : null })
+      else if (cueKey(from[match.get(j)]) !== cueKey(item)) steps.push({ op: 'cues', item })
+    })
+    return { steps, kept: pairs.length }
+  }
+
+  /** Total length check. seconds = what GDC shows. When it is off, tries to name the clip that explains it. */
+  function checkTotal(pl, seconds) {
+    const off = seconds - pl.totalTC
+    if (Math.abs(off) <= 2) return { ok: true, off, text: 'Total length matches' }
+    const size = Math.abs(off)
+    const near = (x) => Math.abs(x - size) <= 2
+    const say = `${fmtHMS(size)} too ${off < 0 ? 'short' : 'long'}`
+    const pauses = pl.totalWall - pl.totalTC
+    if (off > 0 && pauses && near(pauses)) return { ok: true, off, text: 'Total length matches (GDC is counting the reframe pauses)' }
+    const one = pl.items.filter((it) => near(it.runtime))
+    if (one.length) return { ok: false, off, text: `${say}. Probably ${off < 0 ? 'missing' : 'in there twice'}: ${one.map((i) => i.label).join(' or ')}` }
+    if (off < 0)
+      for (let i = 0; i < pl.items.length; i++)
+        for (let j = i + 1; j < pl.items.length; j++)
+          if (near(pl.items[i].runtime + pl.items[j].runtime)) return { ok: false, off, text: `${say}. Could be missing: ${pl.items[i].label} and ${pl.items[j].label}` }
+    return { ok: false, off, text: `${say}. A clip is missing, extra or a different version` }
+  }
+
+  // GEN and GPG Coke spots of one flight count as the same clip, that pick is made by hand
+  const plain = (x) => String(x).toLowerCase().replace(/-gpg_/g, '-gen_')
+  /** Every known CPL name in a pasted text, in order. Names cut off with dots count when only one known name fits. */
+  function namesIn(text, known) {
+    const t = plain(text)
+    const hits = []
+    const names = [...new Set(known.filter((k) => k && k[0] !== '(').map(plain))].sort((a, b) => b.length - a.length)
+    const free = new Array(t.length).fill(true)
+    const take = (name, at, len) => {
+      for (let i = at; i < at + len; i++) if (!free[i]) return
+      free.fill(false, at, at + len)
+      hits.push({ name, at, end: at + len })
+    }
+    for (const n of names) for (let at = t.indexOf(n); at !== -1; at = t.indexOf(n, at + 1)) take(n, at, n.length)
+    for (const m of t.matchAll(/([a-z0-9][^\s\u2026]{11,}?)(?:\.\.\.|\u2026)/g)) {
+      const fits = names.filter((n) => n.startsWith(m[1]))
+      if (fits.length === 1) take(fits[0], m.index, m[0].length)
+    }
+    return hits.sort((a, b) => a.at - b.at)
+  }
+
+  /**
+   * Compares text copied from the GDC playlist editor with the playlist. The page also lists all other content,
+   * so it looks for the stretch that fits the playlist best and only judges that part.
+   */
+  function checkPaste(pl, text, known) {
+    const want = pl.items.filter((it) => it.cpl && it.cpl[0] !== '(').map((it) => ({ it, name: plain(it.cpl) }))
+    const hits = namesIn(text, known.concat(pl.items.map((i) => i.cpl)))
+    if (!hits.length) return { ok: false, unreadable: true, problems: ['No clip names found in that text. Copy the playlist part of the GDC Edit page and paste it here'] }
+    let best = null
+    for (let s = 0; s < hits.length; s++) {
+      const part = hits.slice(s, s + want.length + 6)
+      const pairs = longest(want, part, (a, b) => a.name === b.name)
+      if (!pairs.length) continue
+      const extra = pairs[pairs.length - 1][1] - pairs[0][1] + 1 - pairs.length
+      if (!best || pairs.length > best.pairs.length || (pairs.length === best.pairs.length && extra < best.extra)) best = { part, pairs, extra }
+    }
+    if (!best || best.pairs.length < Math.min(3, want.length)) return { ok: false, unreadable: true, problems: ['That does not look like this playlist'] }
+    const { part, pairs } = best
+    const got = new Set(pairs.map((p) => p[0]))
+    const span = part.slice(pairs[0][1], pairs[pairs.length - 1][1] + 1)
+    const problems = []
+    const spare = span.filter((h) => !pairs.some((p) => part[p[1]] === h))
+    want.forEach((w, i) => {
+      if (got.has(i)) return
+      const k = spare.findIndex((h) => h.name === w.name)
+      if (k !== -1) {
+        spare.splice(k, 1)
+        problems.push(`Wrong spot: ${w.it.label}`)
+      } else problems.push(`Missing: ${w.it.label}`)
+    })
+    spare.forEach((h) => problems.push(`Should not be there: ${text.slice(h.at, h.end)}`))
+    // cues, only when the paste shows any. A cue is looked for between its clip and the next one.
+    const lines = (from, to) => text.slice(from, to).split(/[\n\t]+/).map((x) => x.trim().toLowerCase())
+    const has = (ls, label) => ls.some((l) => l === label.toLowerCase() || l.startsWith(label.toLowerCase() + ' @') || l.startsWith(label.toLowerCase() + ' (') || /^\d/.test(l) && l.endsWith(' ' + label.toLowerCase()))
+    const cues = pairs.flatMap(([w, h], n) => {
+      const to = n + 1 < pairs.length ? part[pairs[n + 1][1]].at : Math.min(text.length, part[h].end + 300)
+      const ls = lines(part[h].end, to)
+      return want[w].it.cues.map((c) => ({ label: c.label, clip: want[w].it.label, seen: has(ls, c.label) }))
+    })
+    const cuesSeen = cues.some((c) => c.seen)
+    if (cuesSeen) cues.filter((c) => !c.seen).forEach((c) => problems.push(`Cue missing: ${c.label} on ${c.clip}`))
+    return { ok: !problems.length, problems, cuesSeen }
+  }
+
+  /** Looks a CPL up in text copied from the GDC KDM page. from and to are null when no dates could be read next to it. */
+  function keyInPaste(text, cpl, known) {
+    const hits = namesIn(text, (known || []).concat(cpl))
+    const spans = []
+    hits.forEach((h, i) => {
+      if (h.name !== plain(cpl)) return
+      const row = text.slice(h.end, i + 1 < hits.length ? hits[i + 1].at : h.end + 200)
+      const times = [...row.matchAll(/(\d{4})[-/](\d{2})[-/](\d{2})[ T]+(\d{2}:\d{2})/g)].map((m) => `${m[1]}-${m[2]}-${m[3]} ${m[4]}`)
+      spans.push(times.length >= 2 ? { from: times[0] < times[1] ? times[0] : times[1], to: times[0] < times[1] ? times[1] : times[0] } : { from: null, to: null })
+    })
+    return spans
+  }
+
+  /**
+   * Is a saved playlist still right? Compares it with the sheet as it is now. saved = one playlist of summarize(),
+   * shows = its schedule rows, closed = the closed days saved with it. Returns plain sentences.
+   */
+  function savedProblems(ctx, cfgIn, saved, shows, closed, today) {
+    const cfg = Object.assign({}, DEFAULT_CFG, cfgIn || {})
+    const out = []
+    const off = new Set(closed || [])
+    if (!saved.items.some((i) => i.slot) || !ctx.features.length || saved.end < today) return out
+    const film = { title: saved.title, rating: saved.rating, framing: saved.framing }
+    const gone = new Set((saved.removed || []).map((x) => x.slot))
+    const soon = saved.start <= addDays(today, 2)
+    for (const it of saved.items) {
+      if (it.kind === 'extra' || it.kind === 'black' || !it.cpl || it.cpl[0] === '(') continue
+      const c = ctx.clips.get(it.cpl)
+      if (!c) out.push(`${it.label} is not in the sheet anymore (${it.cpl})`)
+      else {
+        if (c.runtime != null && Math.abs(c.runtime - it.runtimeSec) > 0.5) out.push(`${it.label} has a different length now, so the start time is off by ${Math.round(Math.abs(c.runtime - it.runtimeSec))}s`)
+        const miss = soon && c.on ? (saved.screens || []).filter((n) => !c.on.includes(n)) : []
+        if (miss.length) out.push(`${it.label} is not on ${miss.map((n) => cfg.screens[n].name).join(' or ')}`)
+      }
+    }
+    const slots = { early: 'sv_early', late: 'sv_late', coke: 'coke', chevy: 'chevy', marquee: 'marquee' }
+    const told = new Set()
+    for (const d of dateRange(saved.start < today ? today : saved.start, saved.end)) {
+      if (off.has(d)) continue
+      const now = adsOnDay(ctx, film, d)
+      for (const k in slots) {
+        const ad = now[k].ad
+        const it = saved.items.find((i) => i.slot === slots[k])
+        if (!ad || told.has(k) || gone.has(slots[k]) || (it && it.cpl === ad.cpl)) continue
+        told.add(k)
+        if (!it) out.push(`New ${k} ad from ${fmtShortDate(d)}: ${ad.cpl}`)
+        else if (it.cpl[0] === '(') out.push(`${it.label} has arrived (${ad.cpl}), the saved times were only a draft`)
+        else out.push(`${it.label} should be ${ad.cpl} from ${fmtShortDate(d)}`)
+      }
+    }
+    const feat = saved.items.find((i) => i.kind === 'feature')
+    if (soon && feat)
+      for (const s of shows || [])
+        for (const d of dateRange(s.startDate < today ? today : s.startDate, s.endDate)) {
+          const a = parseDur(s.featureStart)
+          let b = parseDur(s.featureEnd)
+          if (b < a) b += 86400
+          const text = keyIssue(ctx, cfg, feat.cpl, s.screen, stamp(d, a), stamp(d, Math.ceil(b)))
+          if (text && !out.includes(text)) out.push(text)
+        }
+    return out
   }
 
   /* ---------------------------------------------------------- UI helpers */
@@ -1109,6 +1332,7 @@
 
   return {
     RATINGS, DEFAULT_CFG, DEFAULT_SLOTS, EXTRA_SPOTS,
+    diffPlaylists, checkTotal, checkPaste, keyInPaste, savedProblems,
     loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
     defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },

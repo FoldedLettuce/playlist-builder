@@ -588,3 +588,111 @@ test('a mid-week ad change keeps the same trailers for the whole SV week', () =>
   assert.deepEqual(a, b)
   assert.ok(plan.playlists.every((p) => !p.edited))
 })
+
+/* ---------------------------------------------------------------- round two */
+test('closed days have no shows, and the repeat count stops at them', () => {
+  const plan = PB.buildPlan(PB.loadData(synth()), { closed: ['2026-11-27', '2026-12-01'], films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-12-03', slots: ['S1'] }] })
+  assert.deepEqual(plan.schedule.map((e) => [e.startDate, e.extraDays]), [['2026-11-28', 1], ['2026-11-30', 0], ['2026-12-02', 1]])
+  assert.deepEqual(plan.playlists.map((p) => p.svw), [47, 48], 'a closed day in the middle does not make another playlist')
+  assert.deepEqual(plan.theater.map((g) => [g.from, g.to]), [['2026-11-28', '2026-11-29'], ['2026-11-30', '2026-11-30'], ['2026-12-02', '2026-12-03']])
+  const shut = PB.buildPlan(PB.loadData(synth()), { closed: ['2026-11-27'], films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-11-27', slots: ['S1'] }] })
+  assert.ok(shut.flags.some((f) => /marked closed/.test(f.text)))
+})
+
+test('a week without SV ads yet gives draft times from the last known length, and stays an error', () => {
+  const r = synth().filter((x) => !/_48$/.test(x.cpl_name))
+  const plan = PB.buildPlan(PB.loadData(r), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-27', end: '2026-12-03', slots: ['S1'] }] })
+  const [real, draft] = plan.playlists
+  assert.equal(real.draft, false)
+  assert.equal(draft.draft, true)
+  assert.deepEqual(draft.items.filter((i) => i.kind === 'sv').map((i) => i.runtime), [420, 300])
+  assert.ok(draft.items.filter((i) => i.kind === 'sv').every((i) => i.cpl[0] === '('))
+  assert.ok(plan.flags.some((f) => f.level === 'error' && /No SV early ad/.test(f.text)))
+})
+
+const onScreens = (map) => synth().map((x) => Object.assign({}, x, { on_screens: map[x.cpl_name] === undefined ? '1,2' : map[x.cpl_name] }))
+test('a clip that is not on the projector it has to play on is reported, after the theatre swap', () => {
+  const films = [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }]
+  const run = (map, f) => PB.buildPlan(PB.loadData(onScreens(map)), { films: f || films }).flags.filter((x) => /Not on/.test(x.text))
+  assert.equal(run({}).length, 0)
+  assert.equal(run({ COKE_S: '1' }).length, 0, 'only plays on Cinema 1')
+  const coke = run({ COKE_S: '2' })
+  assert.equal(coke[0].level, 'warn')
+  assert.match(coke[0].text, /Not on Cinema 1 yet: Coke ad/)
+  assert.equal(run({ LONG_FTR: '2' })[0].level, 'error', 'the feature is serious')
+  // the swap scenario: the 6:30 moves to Cinema 2, so the feature is needed there too
+  const swap = run({ LONG_FTR: '1' }, [
+    { id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1', 'S3'], trailerCount: 5 },
+    { id: 'b', featureKey: 'MID_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S2', 'S4'], trailerCount: 5 },
+  ])
+  assert.match(swap[0].text, /Not on Cinema 2 yet: Long Epic/)
+  assert.equal(PB.buildPlan(PB.loadData(synth()), { films }).flags.filter((x) => /Not on/.test(x.text)).length, 0, 'an older sheet without the column stays quiet')
+})
+
+test('what changed: remove, add and cue steps', () => {
+  const a = one({ trailerKeys: ['trailerta', 'trailertb'] }).playlists[0].items
+  const b = one({ trailerKeys: ['trailerta', 'trailertc'], removed: ['chevy'] }).playlists[0].items
+  const d = PB.diffPlaylists(a, b)
+  assert.deepEqual(d.steps.map((x) => [x.op, x.item.label]), [['remove', 'Chevy ad'], ['remove', 'Trailer 2: Trailer TB'], ['cues', 'Trailer 1: Trailer TA'], ['add', 'Trailer 2: Trailer TC']])
+  assert.equal(d.steps[3].after.label, 'Trailer 1: Trailer TA')
+  assert.equal(PB.diffPlaylists(a, a).steps.length, 0)
+})
+
+test('total length check names the clip that is missing or doubled', () => {
+  const pl = one({ trailerKeys: ['trailerta'] }).playlists[0]
+  assert.ok(PB.checkTotal(pl, pl.totalTC).ok)
+  assert.ok(PB.checkTotal(pl, pl.totalTC + 1).ok)
+  assert.match(PB.checkTotal(pl, pl.totalTC - 420).text, /too short. Probably missing: SV ad \(early\)/)
+  assert.match(PB.checkTotal(pl, pl.totalTC + 31).text, /too long. Probably in there twice: DeSimone/)
+  assert.equal(PB.checkTotal(pl, pl.totalTC - 777).ok, false)
+})
+
+// the GDC Edit page lists all content first and the playlist after it, so the copied text has both
+const known = synth().map((x) => x.cpl_name)
+const gdcText = (items, cues) => known.slice().sort().join('\n') + '\nMy playlist\n' + items.map((i) => i.cpl + '\t' + U.fmtTC(i.runtime) + (cues ? '\n' + i.cues.map((c) => c.label).join('\n') : '')).join('\n')
+test('paste check: finds missing, extra and misplaced clips and missing cues', () => {
+  const pl = one({ trailerKeys: ['trailerta', 'trailertb', 'trailertc'] }).playlists[0]
+  const check = (items, cues) => PB.checkPaste(pl, gdcText(items, cues), known)
+  const it = pl.items
+  assert.deepEqual(check(it, true), { ok: true, problems: [], cuesSeen: true })
+  assert.equal(check(it, false).cuesSeen, false)
+  assert.ok(check(it, false).ok)
+  assert.deepEqual(check(it.filter((x) => x.slot !== 'coke')).problems, ['Missing: Coke ad'])
+  const swapped = it.slice()
+  ;[swapped[5], swapped[6]] = [swapped[6], swapped[5]]
+  assert.match(check(swapped).problems.join(), /Wrong spot: Trailer/)
+  const extra = it.slice()
+  extra.splice(6, 0, { cpl: 'TF_S', runtime: 150, cues: [] })
+  assert.deepEqual(check(extra).problems, ['Should not be there: TF_S'])
+  const noCue = it.map((x) => (x.slot === 'chevy' ? Object.assign({}, x, { cues: [] }) : x))
+  assert.deepEqual(check(noCue, true).problems, ['Cue missing: Trailers on Chevy ad'])
+  assert.ok(PB.checkPaste(pl, 'hello there', known).unreadable)
+  assert.ok(PB.checkPaste(pl, known.slice().sort().join('\n'), known).ok === false, 'the content list alone is not a playlist')
+})
+
+test('either Coke spot of the flight passes the paste check', () => {
+  const rows = synth().map((x) => (x.role === 'COKE' ? Object.assign({}, x, { cpl_name: `KO60-FLT12-GEN_ADV_${x.format[0]}_X` }) : x))
+  const pl = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] }).playlists[0]
+  assert.ok(PB.checkPaste(pl, pl.items.map((i) => i.cpl.replace('-GEN_', '-GPG_')).join('\n'), []).ok)
+})
+
+test('keys are read out of a pasted KDM page', () => {
+  const text = 'Title\tValid from\tValid to\nLONG_FTR\t2026-11-26 00:01:00\t2026-12-04 23:59:00\nMID_FTR\tno dates here\n'
+  assert.deepEqual(PB.keyInPaste(text, 'LONG_FTR', known), [{ from: '2026-11-26 00:01', to: '2026-12-04 23:59' }])
+  assert.deepEqual(PB.keyInPaste(text, 'MID_FTR', known), [{ from: null, to: null }])
+  assert.deepEqual(PB.keyInPaste(text, 'FLAT_FTR', known), [])
+})
+
+test('a saved playlist is reported when the sheet moves on under it', () => {
+  const plan = PB.summarize(PB.buildPlan(PB.loadData(onScreens({})), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-29', slots: ['S1'] }] }))
+  const look = (rows, today) => PB.savedProblems(PB.loadData(rows), null, plan.playlists[0], plan.schedule, [], today || '2026-11-23')
+  const same = onScreens({})
+  assert.deepEqual(look(same), [])
+  assert.match(look(same.filter((x) => x.cpl_name !== 'COKE_S')).join(), /Coke ad is not in the sheet anymore/)
+  assert.match(look(same.map((x) => (x.cpl_name === 'TF_S' ? Object.assign({}, x, { runtime_sec: 140 }) : x))).join(), /different length now.*10s/)
+  const swap = same.map((x) => (x.cpl_name === 'CHEVY_S' ? Object.assign({}, x, { end_date: '2026-11-25' }) : x)).concat(row({ role: 'CHEVY', format: 'SCOPE', rating: 'ALL', start_date: '2026-11-26', cpl_name: 'CHEVY_NEW', runtime_sec: 60, on_screens: '1,2' }))
+  assert.match(look(swap).join(), /Chevy ad should be CHEVY_NEW from 11\/26/)
+  assert.match(look(onScreens({ SVE_47: '2' })).join(), /not on Cinema 1/)
+  assert.match(look(same.concat(row({ role: 'KDM', cpl_name: '(key list)' }))).join(), /No key for LONG_FTR/)
+  assert.deepEqual(look(same.filter((x) => x.cpl_name !== 'COKE_S'), '2026-11-30'), [], 'a finished playlist is left alone')
+})
