@@ -17,7 +17,7 @@ Stack: Node 22 (built-in `node:sqlite`, so Node must be 22.13 or newer), Express
     npm test         # engine + server tests, must be green before any commit
     python3 -m unittest discover -s scripts -p "test_*.py"   # trailer script tests, CI runs these too
 
-Real data needs `DATA_SOURCE=sheet`, `SHEET_ID`, and a `service-account.json`. See README.
+Real data arrives by itself: the trailer script uploads it to `POST /api/in-use` (needs `API_TOKEN`). `DATA_SOURCE=sheet` with `SHEET_ID` and a `service-account.json` is only the fallback until the first upload.
 
 ## Layout
 
@@ -36,9 +36,17 @@ Real data needs `DATA_SOURCE=sheet`, `SHEET_ID`, and a `service-account.json`. S
 
 ## Data contract
 
-The app reads ONE tab, `Playlist Data`, one row per CPL. Columns:
+The builder reads ONE table, `Playlist Data`, one row per CPL. The script uploads it straight to the app (it used to be a tab in the sheet, and still is until an app that takes uploads answers). Columns:
 `role, format, title, version, rating, release_date, start_date, end_date, cpl_name, runtime_sec, ffec_sec, only_for_title, notes, except_titles, on_screens`.
-Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-DD HH:MM` theatre time, server serial in `notes`, plus one `(key list)` marker row), `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD`. Also `INGEST` (a trailer file that still has to be ingested, `on_screens` = where it already is). Full meaning is in `SHEET_UPDATE_PROMPT.md`. `on_screens` is `1`, `2` or `1,2`, blank means not reported and never raises anything. `except_titles` is optional and is a comma list of films the ad must NOT play on (Geico skips Josephine). `trailer_automation.py` on the theatre PC writes this whole tab every run as plain text, nobody types in it. `loadData()` in the engine parses it and is forgiving about date formats (`YYYY-MM-DD` or `M/D/YYYY`) and durations (seconds or `H:MM:SS`).
+Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-DD HH:MM` theatre time, server serial in `notes`, plus one `(key list)` marker row), `FEATURE`, `TRAILER`, `SV_EARLY`, `SV_LATE`, `COKE`, `CHEVY`, `MARQUEE`, `PRESHOW`, `RATING_CARD`. Also `INGEST` (a trailer file that still has to be ingested, `on_screens` = where it already is). Full meaning is in `SHEET_UPDATE_PROMPT.md`. `on_screens` is `1`, `2` or `1,2`, blank means not reported and never raises anything. `except_titles` is optional and is a comma list of films the ad must NOT play on (Geico skips Josephine). `trailer_automation.py` on the theatre PC rebuilds the whole table every run as plain text, nobody types in it. `loadData()` in the engine parses it and is forgiving about date formats (`YYYY-MM-DD` or `M/D/YYYY`) and durations (seconds or `H:MM:SS`).
+
+### Script and app
+
+- One path, two methods, one token (`API_TOKEN` = `PLAYLIST_APP_TOKEN`). `GET /api/in-use` answers what the script needs (trailers in use, out of date playlists, slug rules, the `mark` of the last upload). `POST /api/in-use` takes the upload. It is one path on purpose, the Pangolin bypass rule already covers it.
+- The script only uploads when its `mark` differs. The app refuses playlist data without rows or columns, so a bad run never empties the builder. A tab that is not sent keeps its last content.
+- Slug rules (`slug_rules`) live in the app and are edited on the admin page, Trailers. They came over from the sheet's Slug Rules tab once (`rules_ready`), that tab does nothing anymore.
+- The sheet still gets `Currently Downloaded` and the special ads, because the Printout is built from them, and the script still reads the Coke dates and special ads typed on the Printout. The other tabs hold one line saying the list moved. `SHEET_ALL_TABS=True` in the PC's `.env` brings them back, and so does an app outage longer than `SITE_GRACE_HOURS`.
+- The download, delete and matching decisions stay in the Python script, where they are tested. The app shows them and holds the rules.
 
 ## Business rules (encoded in engine.js, locked in by tests)
 
@@ -76,7 +84,7 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 - `GET /api/in-use` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
 - Sample data must never be saved (`canSave` is false unless `ALLOW_SAMPLE_SAVE=1`, which is for tests only).
 - The admin page has its own password, a signed httpOnly cookie, a rate limit, and a configurable path. No `adminPassword` means no admin routes at all. Do not weaken any of that.
-- Google credentials stay on the server. `/api/rows` is the only thing the browser can ask for.
+- Google credentials stay on the server. `/api/rows` is the only sheet data the browser can ask for. The trailer lists and rules are admin only.
 
 ## Conventions
 

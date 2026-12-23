@@ -9,8 +9,8 @@ What it does, every POLL_MINUTES (default 15):
        - Cinema Productions special ad information emails (brand, dates, Dropbox links) -> Printout's Special Advertisements block
   2. Scans both projectors over FTP (read-only) -> what is INSTALLED, with full untruncated names
   3. Applies your rules (English audio / 5.1 / CCAP preferred, release date, 28-day rule, newer version, remove list)
-  4. Pushes the result to your Google Sheet (Available, Currently Downloaded, Download, Delete, Needs Review,
-     Auto-Ignored, Special Ads, Status, Playlist Data) and rebuilds the Printout
+  4. Uploads the result to the playlist builder website (playlist data, Download, Delete, Needs Review and the rest), and
+     pushes Currently Downloaded and the special ads to your Google Sheet, which rebuilds the Printout from them
   5. Downloads weekly ad ZIPs (Cielo) and special ad ZIPs (Dropbox links in the information email) into ADS_TARGET_ROOT and tidies old ones
   6. Discord: the MAIN webhook only gets things that need you and MAJOR errors. The LOG webhook (mute it) gets minor
      errors, finished ad downloads and a healthcheck. Uptime Kuma gets a heartbeat every cycle (down on a major problem).
@@ -82,6 +82,10 @@ TMDB_TOKEN = ""                      # <- put the real value in .env (never comm
 # or a newer version exists. It is held back until the playlist's last day. Leave blank = no protection (a warning is logged).
 PLAYLIST_APP_URL = ""              # <- https://your-app-address  (no trailing slash)
 PLAYLIST_APP_TOKEN = ""            # <- same text as API_TOKEN in the app's .env
+# The app also gets everything the script knows (playlist data, the trailer lists) and holds the Slug Rules.
+# Once that works the sheet only gets what the Printout is made of. True = keep filling every tab of the sheet as well.
+SHEET_ALL_TABS = False
+SITE_GRACE_HOURS = 24              # app down for longer than this = go back to filling every tab until it is up again
 
 # --- The Playlist Data tab (the one tab the playlist builder app reads, rebuilt every run) ---
 PLAYLIST_DATA_ENABLED = True
@@ -461,7 +465,7 @@ def guess_title(slug):
 
 
 class Rules:
-    """Built from the Slug Rules tab (actions: KEEP, IGNORE, ALLOW, MAP)."""
+    """Built from the slug rules on the app's admin page, or the old Slug Rules tab before they moved (actions: KEEP, IGNORE, ALLOW, MAP)."""
 
     def __init__(self, rows=None):
         self.keep, self.ignore, self.allow, self.maps = set(), set(), set(), {}
@@ -2040,7 +2044,7 @@ def build_plan(S, rules, inst_by_host):
         if not film_of(p)["ok"]:
             h = hint_for(name, p["slug"])
             if film_of(p).get("src") == "implausible":
-                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a MAP row in Slug Rules" % (
+                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a MAP rule on the admin page, Trailers" % (
                     (film_of(p).get("release") or "")[:4])
             review.setdefault(p["slug"].upper(), (name, h))
 
@@ -2082,7 +2086,7 @@ def build_plan(S, rules, inst_by_host):
             status[name] = ("Skipped", "Keep list")
             continue
         if slug in rules.ignore:
-            status[name] = ("Skipped", "ignored in Slug Rules")
+            status[name] = ("Skipped", "ignored by a rule")
             continue
         ex, pen, notes = classify_variant(p)
         if ex:
@@ -2253,10 +2257,49 @@ def fetch_in_use():
     try:
         url = PLAYLIST_APP_URL.rstrip("/") + "/api/in-use?today=" + today().isoformat()
         d = http_json(url, headers={"Authorization": "Bearer " + PLAYLIST_APP_TOKEN}, timeout=20)
+        RUN["site"] = d
         RUN["stale"] = ["%s (plan #%s): %s" % (p.get("playlist"), p.get("planId"), p.get("text")) for p in d.get("problems", [])]
         return {t["cpl"]: t.get("lastDay", "") for t in d.get("trailers", []) if t.get("cpl")}, ""
     except Exception as e:
         return {}, "could not reach the playlist app (%s)" % e
+
+
+def site_upload(S, tabs, rules=None):
+    """Sends the playlist data and the trailer lists to the playlist app. Skipped when the app already has exactly this.
+    rules = the Slug Rules of the sheet, only sent while the app has none (they move over once). Returns an error text or ''."""
+    d = RUN.get("site")
+    if not d or not d.get("upload"):                       # not set up, not reachable, or an older app
+        return ""
+    mark = payload_hash({"tabs": tabs})
+    if d.get("mark") != mark or (rules is not None and d.get("rules") is None):
+        body = {"mark": mark, "tabs": [{"name": t["name"], "headers": t.get("headers") or [], "rows": t["rows"]} for t in tabs]}
+        if rules is not None and d.get("rules") is None:
+            body["rules"] = rules
+        try:
+            http_json(PLAYLIST_APP_URL.rstrip("/") + "/api/in-use", body, headers={"Authorization": "Bearer " + PLAYLIST_APP_TOKEN}, timeout=60)
+        except Exception as e:
+            RUN["site_up"] = "FAILED"
+            log("Upload to the playlist app FAILED: %s" % e)
+            return "could not upload to the playlist app (%s)" % e
+        RUN["site_up"] = "updated"
+        if "rules" in body:
+            S["rules_on_site"] = True
+        log("Playlist app updated: %d tabs" % len(tabs))
+    else:
+        RUN["site_up"] = "unchanged"
+    S["site_ok_at"] = datetime.now().isoformat(timespec="seconds")
+    return ""
+
+
+def sheet_tabs(S, tabs):
+    """What the sheet still gets. With the app up to date that is only Currently Downloaded, because the Printout is made
+    from it. The other tabs get one line saying where their list went."""
+    ok = S.get("site_ok_at")
+    if SHEET_ALL_TABS or not ok or datetime.now() - datetime.fromisoformat(ok) > timedelta(hours=SITE_GRACE_HOURS):
+        return tabs
+    return [t if t["name"] == "Currently Downloaded" else
+            {"name": t["name"], "mode": "replace", "headers": [], "rows": [["This list moved to the playlist builder website (admin page, Trailers)."]]}
+            for t in tabs]
 
 
 def protect_deletes(plan, in_use, err):
@@ -2798,7 +2841,7 @@ def build_payload(S, plan, specials, inst_by_host, warnings_all, pd_rows=None):
     for slug, (name, why) in plan["auto_ignored"].items():
         ig.setdefault(slug, t.isoformat())
     ai = {"name": "Auto-Ignored", "mode": "replace",
-          "headers": ["Slug", "Example DCP", "Why", "First Seen  (to un-ignore: add the slug to Slug Rules with Action ALLOW)"],
+          "headers": ["Slug", "Example DCP", "Why", "First Seen  (to un-ignore: click Download anyway on the admin page, Trailers)"],
           "rows": [[s, v[0], v[1], ig.get(s, "")] for s, v in sorted(plan["auto_ignored"].items())]}
 
     order = {"DOWNLOAD": 0, "Waiting": 1, "Needs review": 2, "Installed": 3, "Passed over": 4, "Skipped": 5}
@@ -3060,7 +3103,7 @@ def daily_digest(S, plan, specials, majors, dry=False):
             lines.append("**%s**" % SECTION_TITLES[key])
             lines += ["- " + v for v in items[:12]]
             if len(items) > 12:
-                lines.append("- ...and %d more (see the sheet)" % (len(items) - 12))
+                lines.append("- ...and %d more (see the admin page, Trailers)" % (len(items) - 12))
     if lines and main_post(S, "**Still waiting on you**\n" + "\n".join(lines)):
         S["digest_day"] = t
 
@@ -3075,7 +3118,7 @@ def run_log_line(S, plan, majors, minors, started):
     else:
         body = "no plan this run"
     parts = ["**%s** %s (%.0fs)" % ("PROBLEM" if majors else "OK", datetime.now().strftime("%H:%M"), secs),
-             "mail: %s new" % mail, body, "sheet: %s" % RUN.get("sheet", "-")]
+             "mail: %s new" % mail, body, "site: %s" % RUN.get("site_up", "-"), "sheet: %s" % RUN.get("sheet", "-")]
     if RUN.get("ads"):
         parts.append("ads downloaded: %d" % RUN["ads"])
     if RUN.get("kdms"):
@@ -3087,7 +3130,7 @@ def run_log_line(S, plan, majors, minors, started):
     return " | ".join(parts)
 
 
-SECTION_TITLES = {"dl": "Trailers to DOWNLOAD", "del": "Trailers to DELETE", "rv": "Need a TMDB match (Slug Rules tab)",
+SECTION_TITLES = {"dl": "Trailers to DOWNLOAD", "del": "Trailers to DELETE", "rv": "Need a TMDB match (admin page, Trailers)",
                   "sp": "Special ads", "st": "Saved playlists that are OUT OF DATE", "pd": "Playlist Data tab", "pr": "Heads up"}
 
 
@@ -3217,10 +3260,17 @@ def run_cycle(dry=False):
     started = time.time()
     try:
         # ---- rules from the sheet (falls back to the last copy we saw) ----
-        rows = S.get("rules_cache", [])
-        if SHEET_URL and SHEET_TOKEN:
+        in_use, in_use_err = fetch_in_use()
+        site = RUN.get("site") or {}
+        rows, sheet_rules = S.get("rules_cache", []), None
+        if site.get("rules") is not None:                  # the app has them, the Slug Rules tab does not count anymore
+            rows = S["rules_cache"] = site["rules"]
+            S["rules_on_site"] = True
+        elif S.get("rules_on_site"):
+            log("Playlist app not reachable, using the last copy of the rules")
+        elif SHEET_URL and SHEET_TOKEN:
             try:
-                rows = sheet_call("rules", {"seed": DEFAULT_KEEP_SLUGS})["rules"]
+                rows = sheet_rules = sheet_call("rules", {"seed": DEFAULT_KEEP_SLUGS})["rules"]
                 S["rules_cache"] = rows
             except Exception as e:
                 log("Could not read Slug Rules (%s). Using the last copy." % e)
@@ -3283,7 +3333,6 @@ def run_cycle(dry=False):
 
         # ---- decide ----
         plan = build_plan(S, rules, inst_by_host)
-        in_use, in_use_err = fetch_in_use()
         plan["kept"] = protect_deletes(plan, in_use, in_use_err)
         if not in_use_err:                       # app down = keep the last answer, so the same alert is not posted twice
             S["stale_last"] = RUN.pop("stale", [])
@@ -3320,6 +3369,11 @@ def run_cycle(dry=False):
                 log("Playlist Data failed: %s\n%s" % (e, traceback.format_exc()))
                 pd_rows, plan["pd_alerts"] = None, ["Playlist Data: the tab could not be built this run (%s)" % e]
         payload = build_payload(S, plan, specials, inst_by_host, warnings_all, pd_rows)
+        if not dry:
+            up_err = site_upload(S, payload["tabs"], sheet_rules)
+            if up_err:
+                problems.append(up_err)
+        payload["tabs"] = sheet_tabs(S, payload["tabs"])
         h = payload_hash(payload)
         log("Plan: download %d (+%d waiting)  delete %d  review %d  auto-ignored %d  specials %d" % (
             len(plan["downloads"]) // 2, len(plan["waiting"]), len(plan["deletes"]), len(plan["review"]),
@@ -3447,6 +3501,12 @@ def run_check():
                 ", ".join(pr["gpg_titles"]) or "none"))
         except Exception as e:
             line("Printout block", False, "%s  (paste the newest TrailerManager.gs into the sheet and redeploy)" % e)
+    if PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN:
+        _, err = fetch_in_use()
+        d = RUN.get("site") or {}
+        line("Playlist app", not err, err or ("reachable, %s" % ("takes uploads" if d.get("upload") else "but it is an older version without uploads")))
+    else:
+        line("Playlist app", False, "PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN are blank in .env")
     d = tmdb_get("configuration")
     line("TMDB", bool(d), "" if d else "no answer (token wrong or no internet)")
     readers = [n for n, f in (("pdftotext", lambda: shutil.which("pdftotext")),

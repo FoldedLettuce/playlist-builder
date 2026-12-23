@@ -53,6 +53,7 @@
       <h4 class="mb-0 mr-4">Playlist Builder admin</h4>
       <ul class="nav nav-pills">
         <li class="nav-item"><a class="nav-link ${tab === 'plans' ? 'active' : ''}" href="#" data-tab="plans">Saved plans (${plans.length})</a></li>
+        <li class="nav-item"><a class="nav-link ${tab === 'trailers' ? 'active' : ''}" href="#" data-tab="trailers">Trailers</a></li>
         <li class="nav-item"><a class="nav-link ${tab === 'roadmap' ? 'active' : ''}" href="#" data-tab="roadmap">Roadmap</a></li>
       </ul>
       <span class="ml-auto"><a class="btn btn-sm btn-outline-secondary mr-2" href="${BASE}/api/export">Export everything (JSON)</a>
@@ -69,6 +70,7 @@
       showLogin()
     })
     if (tab === 'roadmap') return roadmap()
+    if (tab === 'trailers') return trailers()
     list()
   }
 
@@ -144,6 +146,75 @@
       } catch (e) {}
       location.href = '/'
     })
+  }
+
+  /* ------------------------------------------------------------ trailers */
+  // The lists come from the script's last upload. The rules are edited here and the script picks them up on its next run.
+  const ACTIONS = { MAP: 'use this TMDB ID or release date', IGNORE: 'never download it', ALLOW: 'download it even though it would be skipped', KEEP: 'never delete it' }
+  let ruleMsg = ''
+  async function trailers() {
+    const d = await api('trailers')
+    if (tab !== 'trailers') return
+    const view = document.getElementById('view')
+    const table = (name, extra) => {
+      const t = d.tabs[name]
+      if (!t || !t.rows.length) return '<div class="text-muted small py-2">Nothing here.</div>'
+      const width = Math.max(t.headers.length, ...t.rows.map((r) => r.length))
+      const cells = (r) => Array.from({ length: width }, (_, i) => `<td class="small" style="word-break:break-word">${esc(r[i] == null ? '' : r[i])}</td>`).join('')
+      return `<div class="table-responsive"><table class="table table-sm table-bordered bg-white mb-0">${t.headers.length ? `<thead class="thead-light"><tr>${t.headers.map((h) => `<th>${esc(h)}</th>`).join('')}${extra ? '<th></th>' : ''}</tr></thead>` : ''}
+        <tbody>${t.rows.map((r) => `<tr>${cells(r)}${extra ? `<td class="nowrap">${extra(r)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`
+    }
+    const ruled = (slug, action) => d.rules.some((x) => x.slug === String(slug).toUpperCase() && x.action === action)
+    const btn = (slug, action, text) => (ruled(slug, action) ? `<span class="badge badge-success">${action} on next run</span> ` : `<button class="btn btn-sm btn-outline-primary mr-1" data-rule="${action}" data-slug="${esc(slug)}">${text}</button>`)
+    const count = (name) => (d.tabs[name] ? d.tabs[name].rows.filter((r) => r.some((x) => x !== '') && !/:$/.test(r[0])).length : 0)
+    const box = (name, title, open, extra) => `<details class="card mb-2" ${open ? 'open' : ''}><summary class="card-header py-2"><b>${title}</b> <span class="text-muted small">(${count(name)})</span></summary><div class="card-body p-2">${table(name, extra)}</div></details>`
+    const seen = d.scriptSeen ? `Script last ran ${esc(new Date(d.scriptSeen).toLocaleString())}` : 'The script has not checked in yet'
+    if (!Object.keys(d.tabs).length) {
+      view.innerHTML = `<div class="alert alert-info">Nothing uploaded yet. The script sends its lists here on its next run (every 15 minutes). ${seen}.</div>`
+      return
+    }
+    view.innerHTML = `<div class="small text-muted mb-2">${seen}. Rule changes apply on the next run.</div>
+      ${box('Needs Review', 'Needs review', true, (r) => btn(r[0], 'MAP', 'Set TMDB ID') + btn(r[0], 'IGNORE', 'Ignore'))}
+      ${box('Download', 'To download', true)}${box('Delete', 'To delete', true)}
+      ${box('Auto-Ignored', 'Skipped automatically', false, (r) => btn(r[0], 'ALLOW', 'Download anyway'))}
+      ${box('Available', 'Available', false)}${box('Currently Downloaded', 'On the projectors', false)}${box('Special Ads', 'Special ads', false)}${box('Status', 'Status', false)}
+      <div class="card mb-3" id="rules"><div class="card-header py-2"><b>Rules</b> <span class="text-muted small">(${d.rules.length})</span></div><div class="card-body p-2">
+        ${ruleMsg ? `<div class="text-danger small mb-2">${esc(ruleMsg)}</div>` : ''}
+        ${d.rulesReady ? '' : '<div class="alert alert-info py-2">Your Slug Rules move over from the sheet on the next script run.</div>'}
+        <form id="ruleForm" class="form-row align-items-end mb-2">
+          <div class="col-md-3"><label class="small mb-0">Slug (first part of the DCP name)</label><input class="form-control form-control-sm" name="slug"></div>
+          <div class="col-md-3"><label class="small mb-0">What to do</label><select class="custom-select custom-select-sm" name="action">${Object.keys(ACTIONS).map((a) => `<option value="${a}">${a}: ${ACTIONS[a]}</option>`).join('')}</select></div>
+          <div class="col-md-1"><label class="small mb-0">TMDB ID</label><input class="form-control form-control-sm" name="tmdb" inputmode="numeric"></div>
+          <div class="col-md-2"><label class="small mb-0">Release date</label><input type="date" class="form-control form-control-sm" name="release"></div>
+          <div class="col-md-2"><label class="small mb-0">Note</label><input class="form-control form-control-sm" name="note"></div>
+          <div class="col-md-1"><button class="btn btn-sm btn-primary">Save</button></div></form>
+        <table class="table table-sm table-bordered bg-white mb-0"><tbody>${d.rules.map((x) => `<tr><td class="mono">${esc(x.slug)}</td><td>${esc(x.action)}</td><td>${esc(x.tmdb)}</td><td>${esc(x.release)}</td><td class="small">${esc(x.note)}</td><td><button class="btn btn-sm btn-outline-danger" data-unrule="${esc(x.action)}" data-slug="${esc(x.slug)}">Remove</button></td></tr>`).join('')}</tbody></table></div></div>`
+    const send = async (method, body) => {
+      try {
+        await api('rules', { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        ruleMsg = ''
+      } catch (e) {
+        ruleMsg = e.message
+      }
+      const y = window.scrollY
+      await trailers()
+      window.scrollTo(0, y)
+    }
+    const form = document.getElementById('ruleForm')
+    form.addEventListener('submit', (e) => {
+      e.preventDefault()
+      send('POST', Object.fromEntries(new FormData(form)))
+    })
+    view.querySelectorAll('[data-rule]').forEach((b) =>
+      b.addEventListener('click', () => {
+        if (b.dataset.rule !== 'MAP') return send('POST', { slug: b.dataset.slug, action: b.dataset.rule })
+        form.slug.value = b.dataset.slug
+        form.elements.action.value = 'MAP'
+        form.scrollIntoView({ block: 'center' })
+        form.tmdb.focus()
+      })
+    )
+    view.querySelectorAll('[data-unrule]').forEach((b) => b.addEventListener('click', () => confirm(`Remove the ${b.dataset.unrule} rule for ${b.dataset.slug}?`) && send('DELETE', { slug: b.dataset.slug, action: b.dataset.unrule })))
   }
 
   async function roadmap() {

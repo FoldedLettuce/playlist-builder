@@ -285,3 +285,52 @@ test('the script checking in is remembered, and out of date playlists are listed
     s.kill()
   }
 })
+
+test('script upload: token only, feeds the builder, never emptied by a bad run, rules move over once', async () => {
+  const s = boot(3616, { API_TOKEN: 'tok', ADMIN_PASSWORD: 'pw' })
+  const B = 'http://localhost:3616'
+  const auth = { Authorization: 'Bearer tok' }
+  const headers = Object.keys(sample[0])
+  const pd = { name: 'Playlist Data', headers, rows: sample.map((r) => headers.map((h) => r[h])) }
+  const send = (body, h) => post(B + '/api/in-use', body, h || auth)
+  try {
+    await wait(3616)
+    const rows = async () => (await fetch(B + '/api/rows')).json()
+    const ask = async () => (await fetch(B + '/api/in-use?today=2026-11-25', { headers: auth })).json()
+    assert.equal((await rows()).source, 'sample')
+    assert.equal((await ask()).rules, null)
+    assert.equal((await send({ tabs: [pd] }, { Authorization: 'Bearer no' })).status, 401)
+    assert.equal((await send({ mark: 'm1', tabs: [pd, { name: 'Delete', headers: [], rows: [['Old_TLR-1', 'why']] }], rules: [{ slug: 'Hexed', action: 'map', tmdb: '123' }, { slug: 'x', action: 'BOGUS' }] })).status, 200)
+    const got = await rows()
+    assert.equal(got.source, 'script')
+    assert.equal(got.canSave, true, 'real data, so saving is on even without DATA_SOURCE=sheet')
+    assert.equal(PB.loadData(got.rows).features.length, PB.loadData(sample).features.length)
+    const back = await ask()
+    assert.equal(back.mark, 'm1')
+    assert.deepEqual(back.rules, [{ slug: 'HEXED', action: 'MAP', tmdb: '123', release: '', note: '' }])
+    // broken uploads change nothing, an upload without playlist data keeps the last one
+    assert.equal((await send({ tabs: [Object.assign({}, pd, { rows: [] })] })).status, 400)
+    assert.equal((await send({ tabs: [{ name: 'Playlist Data', headers: ['a'], rows: [['b']] }] })).status, 400)
+    assert.equal((await send({ mark: 'm2', tabs: [{ name: 'Delete', headers: [], rows: [] }], rules: [{ slug: 'Other', action: 'IGNORE' }] })).status, 200)
+    assert.equal((await rows()).rows.length, sample.length)
+    assert.equal((await ask()).rules.length, 1, 'the sheet rules are only taken once')
+
+    // admin side
+    assert.equal((await fetch(B + '/admin/api/trailers')).status, 401)
+    assert.equal((await post(B + '/admin/api/rules', { slug: 'a', action: 'KEEP' })).status, 401)
+    const login = await post(B + '/admin/api/login', { password: 'pw' })
+    const cookie = { Cookie: login.headers.get('set-cookie').split(';')[0] }
+    const t = await (await fetch(B + '/admin/api/trailers', { headers: cookie })).json()
+    assert.deepEqual(t.tabs.Delete.rows, [])
+    assert.equal(t.tabs['Playlist Data'], undefined)
+    const rule = (b, method) => fetch(B + '/admin/api/rules', { method: method || 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, cookie), body: JSON.stringify(b) })
+    assert.equal((await rule({ slug: 'New-Film', action: 'MAP', tmdb: 'abc' })).status, 400)
+    assert.equal((await rule({ slug: 'New-Film', action: 'MAP' })).status, 400)
+    assert.equal((await rule({ slug: 'New-Film', action: 'MAP', tmdb: '77' })).status, 200)
+    assert.equal((await rule({ slug: 'New-Film', action: 'ALLOW' })).status, 200)
+    assert.equal((await rule({ slug: 'HEXED', action: 'MAP' }, 'DELETE')).status, 200)
+    assert.deepEqual((await ask()).rules.map((r) => [r.slug, r.action, r.tmdb]), [['NEW-FILM', 'ALLOW', ''], ['NEW-FILM', 'MAP', '77']])
+  } finally {
+    s.kill()
+  }
+})

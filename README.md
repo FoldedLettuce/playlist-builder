@@ -17,11 +17,15 @@ Working on the code? Read `CLAUDE.md` first.
     npm start            # http://localhost:3000 using SAMPLE data (placeholder run lengths)
     npm test             # engine + server tests
 
-## Hook it to the real sheet
-1. Add the `Playlist Data` tab (see `SHEET_UPDATE_PROMPT.md`, hand that to the session that owns the sheet scripts).
-2. Google Cloud: create a service account, download its JSON key, save as `service-account.json` next to server.js.
-3. Share the Google Sheet with the service account's email address (Viewer is enough).
-4. Set `DATA_SOURCE=sheet`, `SHEET_ID`, `APP_USER`/`APP_PASS` and (optionally) `ADMIN_PASSWORD`/`ADMIN_PATH`. Either edit the CONFIG block at the top of `server.js` or use env vars.
+## Real data
+The trailer script on the theatre PC uploads everything to the app every time something changes. It needs `API_TOKEN` in the app's `.env`
+and the same text as `PLAYLIST_APP_TOKEN` (plus `PLAYLIST_APP_URL`) in the script's `.env`. If a proxy login sits in front of the app,
+`/api/in-use` has to be reachable without it (GET and POST).
+
+The trailer lists and rules are on the admin page under Trailers.
+
+Fallback only, used until the first upload arrives: `DATA_SOURCE=sheet`, `SHEET_ID`, and a Google service account key saved as
+`service-account.json` (share the sheet with its email address, Viewer is enough).
 
 The browser never sees Google credentials. It only calls `/api/rows`.
 

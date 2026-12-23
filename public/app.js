@@ -221,7 +221,7 @@
       ctx = PB.loadData(meta.rows)
       await loadRecent()
       if (draftRev === null) await loadDraft()
-      document.getElementById('dataStatus').innerHTML = `${meta.source === 'sample' ? 'SAMPLE data' : 'Sheet'} · ${ctx.features.length} features · ${ctx.trailers.length} trailers · ${sheetAge()}`
+      document.getElementById('dataStatus').innerHTML = `${{ sample: 'SAMPLE data', sheet: 'Sheet', script: 'Live from the script' }[meta.source]} · ${ctx.features.length} features · ${ctx.trailers.length} trailers · ${sheetAge()}`
       rollWeek()
       applyDefaultSlots() // a fresh browser starts with the default showtimes picked
       // drop selections that vanished from the sheet
@@ -255,7 +255,7 @@
     if (!meta.scriptSeen) return '<span class="text-warning">script has not checked in yet</span>'
     const min = Math.max(0, Math.round((Date.now() - new Date(meta.scriptSeen)) / 60000))
     const ago = min < 60 ? `${min} min` : min < 2880 ? `${Math.round(min / 60)} hr` : `${Math.round(min / 1440)} days`
-    return min > 45 ? `<span class="text-warning">&#9888; script last ran ${ago} ago, the sheet may be old</span>` : `script ran ${ago} ago`
+    return min > 45 ? `<span class="text-warning">&#9888; script last ran ${ago} ago, the data may be old</span>` : `script ran ${ago} ago`
   }
 
   /* ------------------------------------------------------ trailer memory */
@@ -323,7 +323,7 @@
     lastPlan = plan
     document.getElementById('banner').innerHTML =
       meta.source === 'sample'
-        ? `<div class="alert alert-warning py-2"><b>SAMPLE DATA.</b> Names and dates come from your real sheet, but every run length is a placeholder, so the times below are for testing only (and saving is switched off). Add the <span class="mono">Playlist Data</span> tab (see the prompt file), then set <span class="mono">dataSource: 'sheet'</span> in server.js.</div>`
+        ? `<div class="alert alert-warning py-2"><b>SAMPLE DATA.</b> Names and dates come from your real sheet, but every run length is a placeholder, so the times below are for testing only (and saving is switched off). The real data shows up as soon as the trailer script uploads (see the README).</div>`
         : ''
     const html = [
       '<div id="draftNote">' + draftNote + '</div>',
@@ -783,8 +783,35 @@
           <tbody>${rows}</tbody></table></div></div>`
       })
       .join('')
-    return `<div class="card mb-3"><div class="card-body"><div class="section-title mb-1">4. Schedule it <small class="text-muted font-weight-normal">(Playback &gt; Schedule &gt; New. Repeat More, "Everyday")</small></div>
+    return `<div class="card mb-3"><div class="card-body"><div class="section-title mb-1">4. Schedule it <small class="text-muted font-weight-normal">(Playback &gt; Schedule &gt; New. Repeat More, "Everyday")</small>
+      <button type="button" class="btn btn-sm btn-outline-primary ml-3" data-act="print">&#128424; Print booth sheet</button></div>
       <div class="small text-muted mb-2">Set the seconds exactly as shown. Then check the week view once everything's in.</div>${groups}</div></div>`
+  }
+
+  // Paper copy for the booth: the schedule first, then every playlist top to bottom. Only shows up when printing.
+  function printSheet() {
+    const plan = lastPlan
+    const sched = [1, 2]
+      .map((n) => {
+        const es = plan.schedule.filter((e) => e.screen === n)
+        return es.length
+          ? `<h3>${scr(n)}</h3><table><tr><th>Playlist</th><th>First day</th><th>Start time</th><th>Repeat</th><th>Showtime</th><th>Feature</th><th>Show ends</th></tr>${es
+              .map((e) => `<tr><td>${esc(e.pl.name)}${e.pl.draft ? ' (DRAFT)' : ''}</td><td>${dayLabel(e.startDate)}</td><td><b>${e.startClock}</b></td><td>${e.extraDays ? `${e.extraDays} (thru ${dayLabel(e.endDate)})` : 'no'}</td><td>${U.fmt12(e.showtimeSec)}</td><td>${U.fmtClock(e.featureStartSec)}</td><td>${U.fmtClock(e.endSec)}</td></tr>`)
+              .join('')}</table>`
+          : ''
+      })
+      .join('')
+    const lists = plan.playlists
+      .map(
+        (pl) => `<section><h3>${esc(pl.name)}${pl.draft ? ' (DRAFT)' : ''} <small>${pl.screenList.map(scr).join(' + ')} · ${esc(rangeLabel(pl.start, pl.end))} · total <b>${U.fmtHMS(pl.totalTC)}</b></small></h3>
+        <table><tr><th></th><th>#</th><th>Clip</th><th>CPL</th><th>Length</th><th>Cues</th></tr>${pl.items
+          .map((it, i) => `<tr><td class="tick"></td><td>${i + 1}</td><td>${esc(it.label)}</td><td class="c">${it.flight ? 'GEN or GPG' : esc(it.cpl)}</td><td>${U.fmtHMS(it.runtime)}</td><td>${it.cues.map((c) => esc(c.label) + (c.at ? ' @ ' + U.fmtTC(c.at) : '')).join(', ')}</td></tr>`)
+          .join('')}</table></section>`
+      )
+      .join('')
+    const closed = plan.closed.filter((d) => plan.films.some((f) => f.start <= d && d <= f.end))
+    document.getElementById('printSheet').innerHTML = `<h2>${esc(planLabel(plan))}</h2>${closed.length ? `<p>Closed: ${closed.map(dayLabel).join(', ')}</p>` : ''}${sched}${lists}`
+    window.print()
   }
 
   /* ---- 5. ingest and keys */
@@ -935,6 +962,7 @@
     if (['feature', 'start', 'end', 'rating', 'slottime', 'swap', 'addtrailer', 'base'].includes(act)) return // handled on change
     ev.preventDefault()
     if (act === 'save') return savePlan()
+    if (act === 'print') return printSheet()
     if (act === 'bookmark') return alert('Drag this button to your bookmarks bar. It is meant to be clicked on the GDC page.')
     if (act === 'draftmine' || act === 'drafttheirs')
       return getDraft().then((d) => {

@@ -1,11 +1,12 @@
 /*
  * Playlist Builder server
  * - Serves the static UI in /public
- * - GET  /api/rows   rows of the "Playlist Data" tab (Google service account, creds never reach the browser)
+ * - GET  /api/rows   the playlist data: what the trailer script uploaded, or the "Playlist Data" tab until it has
  * - POST /api/plans  save a plan snapshot to the permanent history database
  * - GET  /api/recent  trailers of recently saved playlists (the builder reuses them when a film is held over)
  * - GET/PUT /api/draft  the plan being worked on, shared between computers
- * - GET  /api/in-use  for the trailer script: trailers in live playlists, and saved playlists that are out of date
+ * - GET/POST /api/in-use  for the trailer script: GET = trailers in live playlists, out of date playlists and the slug rules.
+ *                    POST = its upload (playlist data and the trailer lists). One path, so the proxy needs one rule
  * - <adminPath>      hidden admin page (own password) to browse saved plans, export, and read the roadmap
  *
  * Everything you need to edit is in the CONFIG block below.
@@ -43,7 +44,7 @@ const CONFIG = {
   adminPassword: process.env.ADMIN_PASSWORD || '',
   adminSessionHours: 12,
 
-  // Token for the trailer script (Authorization: Bearer <token>). It can only read GET /api/in-use. No token = that route is off.
+  // Token for the trailer script (Authorization: Bearer <token>). It only opens /api/in-use. No token = that route is off.
   apiToken: process.env.API_TOKEN || '',
 
   // Saving SAMPLE data would put junk in a history that can never be deleted, so it's blocked unless you flip this (tests only).
@@ -132,6 +133,12 @@ db.exec(`
   CREATE TRIGGER IF NOT EXISTS plan_replaced_no_delete BEFORE DELETE ON plan_replaced BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
   CREATE TRIGGER IF NOT EXISTS plan_replaced_no_update BEFORE UPDATE ON plan_replaced BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
   -- the plan being worked on right now, one row, overwritten all the time. Not part of the history.
+  CREATE TABLE IF NOT EXISTS script_tabs (name TEXT PRIMARY KEY, updated_at TEXT NOT NULL, headers_json TEXT NOT NULL, rows_json TEXT NOT NULL);
+  -- trailer rules, edited on the admin page. A slug can have one rule of each kind.
+  CREATE TABLE IF NOT EXISTS slug_rules (
+    slug TEXT NOT NULL, action TEXT NOT NULL, tmdb TEXT NOT NULL DEFAULT '', release TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (slug, action)
+  );
   CREATE TABLE IF NOT EXISTS draft (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL, saved_at TEXT NOT NULL, state_json TEXT NOT NULL);
   CREATE TRIGGER IF NOT EXISTS plan_shows_no_delete BEFORE DELETE ON plan_shows BEGIN SELECT RAISE(ABORT, 'saved plans are permanent'); END;
 `)
@@ -143,6 +150,8 @@ function setting(key, make) {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(key, v)
   return v
 }
+const getSetting = (key) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) || {}).value || null
+const setSetting = (key, value) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value)
 const sessionSecret = setting('session_secret', () => crypto.randomBytes(32).toString('hex'))
 
 /* ------------------------------------------------------------ sheet rows */
@@ -176,20 +185,34 @@ async function readSheet() {
   })
 }
 
+// What the trailer script uploaded, as row objects. null until its first upload.
+const PLAYLIST_TAB = 'Playlist Data'
+function uploadedRows() {
+  const t = db.prepare('SELECT * FROM script_tabs WHERE name = ?').get(PLAYLIST_TAB)
+  if (!t) return null
+  const header = JSON.parse(t.headers_json)
+  return { at: t.updated_at, rows: JSON.parse(t.rows_json).map((r) => Object.fromEntries(header.map((h, i) => [h, r[i] == null ? '' : r[i]]))) }
+}
+const hasUpload = () => !!db.prepare('SELECT 1 FROM script_tabs WHERE name = ?').get(PLAYLIST_TAB)
+// 'script' as soon as the trailer script has uploaded, before that whatever DATA_SOURCE says
+const sourceNow = () => (hasUpload() ? 'script' : CONFIG.dataSource)
+const canSaveNow = () => sourceNow() !== 'sample' || CONFIG.allowSampleSave
+
 async function getRows(force) {
   if (!force && cache.payload && Date.now() - cache.at < CONFIG.cacheSeconds * 1000) return cache.payload
+  const up = uploadedRows()
   let rows
-  if (CONFIG.dataSource === 'sheet') rows = await readSheet()
+  if (up) rows = up.rows
+  else if (CONFIG.dataSource === 'sheet') rows = await readSheet()
   else rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'sample-rows.json'), 'utf8'))
-  cache = { at: Date.now(), payload: { source: CONFIG.dataSource, fetchedAt: new Date().toISOString(), rows, canSave: CONFIG.dataSource !== 'sample' || CONFIG.allowSampleSave } }
+  cache = { at: Date.now(), payload: { source: sourceNow(), fetchedAt: up ? up.at : new Date().toISOString(), rows, canSave: canSaveNow() } }
   return cache.payload
 }
 
 app.get('/api/rows', async (req, res) => {
   try {
     const payload = await getRows(req.query.refresh === '1')
-    const seen = db.prepare("SELECT value FROM settings WHERE key = 'script_seen'").get()
-    res.json(Object.assign({}, payload, { scriptSeen: seen ? seen.value : null }))
+    res.json(Object.assign({}, payload, { scriptSeen: getSetting('script_seen') }))
   } catch (e) {
     console.error(e)
     res.status(502).json({ error: 'Could not read the sheet. Check the server log.' }) // never leak internals
@@ -204,7 +227,7 @@ app.get('/api/draft', (req, res) => {
 })
 // rev = the draft this edit started from. If somebody else saved in between, nothing is overwritten and the caller gets a 409.
 app.put('/api/draft', express.json({ limit: '1mb' }), (req, res) => {
-  if (CONFIG.dataSource === 'sample' && !CONFIG.allowSampleSave) return res.status(409).json({ error: 'sample' })
+  if (!canSaveNow()) return res.status(409).json({ error: 'sample' })
   const b = req.body || {}
   if (!b.state || !Array.isArray(b.state.films) || !Array.isArray(b.state.slots)) return res.status(400).json({ error: 'Missing state' })
   const cur = db.prepare('SELECT rev FROM draft WHERE id = 1').get()
@@ -220,7 +243,7 @@ const str = (v, n) => String(v == null ? '' : v).slice(0, n)
 
 app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
   try {
-    if (CONFIG.dataSource === 'sample' && !CONFIG.allowSampleSave)
+    if (!canSaveNow())
       return res.status(409).json({ error: 'Sample data is not saved. Switch the server to the real sheet first.' })
     const b = req.body || {}
     const plan = b.plan
@@ -235,7 +258,7 @@ app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
     try {
       const r = db
         .prepare('INSERT INTO plans (saved_at,label,note,data_source,sheet_fetched_at,saved_from_ip,error_count,warn_count,input_json,plan_json) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(savedAt, str(b.label, 200) || 'Untitled plan', str(b.note, 1000), CONFIG.dataSource, str(b.fetchedAt, 40), str(req.ip, 80), errors, warns, JSON.stringify(b.input), JSON.stringify(plan))
+        .run(savedAt, str(b.label, 200) || 'Untitled plan', str(b.note, 1000), sourceNow(), str(b.fetchedAt, 40), str(req.ip, 80), errors, warns, JSON.stringify(b.input), JSON.stringify(plan))
       const id = Number(r.lastInsertRowid)
       const insPl = db.prepare('INSERT INTO plan_playlists VALUES (?,?,?,?,?,?,?,?,?,?)')
       for (const p of plan.playlists) insPl.run(id, str(p.name, 300), str(p.title, 300), str(p.rating, 10), str(p.framing, 10), str(p.start, 10), str(p.end, 10), (p.screens || []).join(','), Number(p.preshowSec) || 0, Number(p.totalTC) || 0)
@@ -330,13 +353,51 @@ app.get('/api/recent', (req, res) => {
 // Which trailers are in a saved playlist that is still running or scheduled. The trailer script reads this so it never
 // puts those on its delete list. Also lists saved playlists that no longer match the sheet, the script posts those to Discord.
 // Token protected, and it sits before the staff login so the script can reach it.
-app.get('/api/in-use', async (req, res) => {
+function scriptOnly(req, res, next) {
   if (!CONFIG.apiToken) return res.status(404).end()
   const h = req.headers.authorization || ''
   if (!h.startsWith('Bearer ') || !safeEq(h.slice(7), CONFIG.apiToken)) return res.status(401).json({ error: 'bad token' })
+  next()
+}
+const RULE_ACTIONS = ['KEEP', 'IGNORE', 'ALLOW', 'MAP']
+const allRules = () => db.prepare('SELECT slug, action, tmdb, release, note FROM slug_rules ORDER BY slug, action').all()
+const cleanRule = (r) => ({ slug: str(r.slug, 200).trim(), action: str(r.action, 10).trim().toUpperCase(), tmdb: str(r.tmdb, 20).trim(), release: str(r.release, 10).trim(), note: str(r.note, 300).trim() })
+const putRule = (r) =>
+  db.prepare('INSERT INTO slug_rules VALUES (?,?,?,?,?) ON CONFLICT (slug, action) DO UPDATE SET tmdb = excluded.tmdb, release = excluded.release, note = excluded.note').run(r.slug.toUpperCase(), r.action, r.tmdb, r.release, r.note)
+
+// The upload. Each tab replaces the one with the same name, a tab that is not sent stays as it was.
+// Only a complete looking playlist tab is accepted, so a bad run can never empty the builder.
+app.post('/api/in-use', scriptOnly, express.json({ limit: '8mb' }), (req, res) => {
+  const b = req.body || {}
+  const okTab = (t) => t && typeof t.name === 'string' && t.name && Array.isArray(t.headers) && Array.isArray(t.rows) && t.rows.every(Array.isArray)
+  if (!Array.isArray(b.tabs) || !b.tabs.length || b.tabs.length > 30 || !b.tabs.every(okTab)) return res.status(400).json({ error: 'Missing or broken tabs' })
+  const pd = b.tabs.find((t) => t.name === PLAYLIST_TAB)
+  if (pd && (!['role', 'cpl_name', 'runtime_sec'].every((h) => pd.headers.includes(h)) || !pd.rows.length)) return res.status(400).json({ error: 'The playlist data has no rows or the wrong columns' })
+  const at = new Date().toISOString()
+  try {
+    db.exec('BEGIN')
+    const put = db.prepare('INSERT INTO script_tabs VALUES (?,?,?,?) ON CONFLICT (name) DO UPDATE SET updated_at = excluded.updated_at, headers_json = excluded.headers_json, rows_json = excluded.rows_json')
+    for (const t of b.tabs) put.run(str(t.name, 100), at, JSON.stringify(t.headers), JSON.stringify(t.rows))
+    // the rules move over from the sheet once. After that the ones here are the real ones.
+    if (Array.isArray(b.rules) && !getSetting('rules_ready')) {
+      b.rules.map(cleanRule).filter((r) => r.slug && RULE_ACTIONS.includes(r.action)).forEach(putRule)
+      setSetting('rules_ready', at)
+    }
+    setSetting('script_mark', str(b.mark, 100))
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    console.error(e)
+    return res.status(500).json({ error: 'Could not store the upload. Check the server log.' })
+  }
+  cache = { at: 0, payload: null }
+  res.json({ ok: true, rulesReady: !!getSetting('rules_ready') })
+})
+
+app.get('/api/in-use', scriptOnly, async (req, res) => {
   const today = dayOr(req.query.today)
   // the script calls this on every run, so this is also how the page knows the script is alive
-  db.prepare("INSERT INTO settings (key, value) VALUES ('script_seen', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(new Date().toISOString())
+  setSetting('script_seen', new Date().toISOString())
   const found = new Map()
   const live = livePlans(today, 120)
   for (const p of live.slice().reverse())
@@ -359,7 +420,7 @@ app.get('/api/in-use', async (req, res) => {
   } catch (e) {
     console.error('Out of date check skipped:', e.message) // the keep rule must never depend on the sheet
   }
-  res.json({ today, trailers: [...found.values()], problems: problems.slice(0, 50) })
+  res.json({ today, trailers: [...found.values()], problems: problems.slice(0, 50), upload: true, mark: getSetting('script_mark') || '', rules: getSetting('rules_ready') ? allRules() : null })
 })
 
 /* ------------------------------------------------------------- admin page */
@@ -448,6 +509,29 @@ if (adminOn) {
     const all = db.prepare('SELECT * FROM plans ORDER BY id').all().map((r) => ({ id: r.id, savedAt: r.saved_at, label: r.label, note: r.note, source: r.data_source, fetchedAt: r.sheet_fetched_at, input: JSON.parse(r.input_json), plan: JSON.parse(r.plan_json) }))
     res.set('Content-Disposition', `attachment; filename="playlist-history-${new Date().toISOString().slice(0, 10)}.json"`)
     res.json(all)
+  })
+  // trailer lists from the script's last upload, and the rules it follows
+  app.get(ADMIN + '/api/trailers', requireAdmin, (req, res) => {
+    noindex(res)
+    const tabs = {}
+    for (const t of db.prepare('SELECT * FROM script_tabs').all()) if (t.name !== PLAYLIST_TAB) tabs[t.name] = { at: t.updated_at, headers: JSON.parse(t.headers_json), rows: JSON.parse(t.rows_json) }
+    res.json({ tabs, rules: allRules(), rulesReady: !!getSetting('rules_ready'), scriptSeen: getSetting('script_seen') })
+  })
+  app.post(ADMIN + '/api/rules', requireAdmin, express.json({ limit: '10kb' }), (req, res) => {
+    noindex(res)
+    const rule = cleanRule(req.body || {})
+    if (!getSetting('rules_ready')) return res.status(409).json({ error: 'The rules have not moved over from the sheet yet. Wait for the next script run.' })
+    if (!rule.slug || !RULE_ACTIONS.includes(rule.action)) return res.status(400).json({ error: 'Needs a slug and an action' })
+    if (rule.action === 'MAP' && !/^\d+$/.test(rule.tmdb) && !isDay(rule.release)) return res.status(400).json({ error: 'A MAP rule needs a TMDB number or a release date' })
+    if ((rule.tmdb && !/^\d+$/.test(rule.tmdb)) || (rule.release && !isDay(rule.release))) return res.status(400).json({ error: 'The TMDB ID is a number and the date looks like 2027-01-15' })
+    putRule(rule)
+    res.json({ ok: true })
+  })
+  app.delete(ADMIN + '/api/rules', requireAdmin, express.json({ limit: '10kb' }), (req, res) => {
+    noindex(res)
+    const rule = cleanRule(req.body || {})
+    db.prepare('DELETE FROM slug_rules WHERE slug = ? AND action = ?').run(rule.slug, rule.action)
+    res.json({ ok: true })
   })
   app.get(ADMIN + '/api/roadmap', requireAdmin, (req, res) => {
     const f = path.join(__dirname, 'ROADMAP.md')
