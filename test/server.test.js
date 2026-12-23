@@ -220,3 +220,68 @@ test('recent playlists: returns the saved trailers so a held over film can reuse
     s.kill()
   }
 })
+
+test('a new save can take over from an older one, the history itself never changes', async () => {
+  const s = boot(3613, { ALLOW_SAMPLE_SAVE: '1', API_TOKEN: 'tok' })
+  const B = 'http://localhost:3613'
+  const auth = { headers: { Authorization: 'Bearer tok' } }
+  try {
+    await wait(3613)
+    const one = makePayload()
+    const { id: a } = await (await post(B + '/api/plans', one)).json()
+    // same film from the 27th on, with one trailer less
+    const two = makePayload()
+    two.replaces = [a, 999]
+    two.plan.playlists.forEach((p) => {
+      if (p.start < '2026-11-27') p.start = '2026-11-27'
+    })
+    const cut = one.plan.playlists[0].items.filter((i) => i.kind === 'trailer')[0].cpl
+    two.plan.playlists.forEach((p) => (p.items = p.items.filter((i) => i.cpl !== cut)))
+    const { id: b } = await (await post(B + '/api/plans', two)).json()
+    const used = async (d) => (await (await fetch(B + '/api/in-use?today=' + d, auth)).json()).trailers.find((t) => t.cpl === cut)
+    assert.equal((await used('2026-11-25')).lastDay, '2026-11-26', 'the old plan still counts until the new one starts')
+    assert.equal(await used('2026-11-27'), undefined)
+    const recent = await (await fetch(B + '/api/recent?today=2026-11-25')).json()
+    assert.deepEqual(recent.plans.map((p) => [p.id, p.end]), [[b, '2026-12-01'], [a, '2026-11-26']])
+    const db = new DatabaseSync(path.join(tmp, 'h3613.db'))
+    assert.equal(db.prepare('SELECT count(*) n FROM plans').get().n, 2)
+    assert.throws(() => db.exec('DELETE FROM plan_replaced'), /permanent/)
+    db.close()
+  } finally {
+    s.kill()
+  }
+})
+
+test('shared draft: needs the current revision, a stale one never overwrites', async () => {
+  const s = boot(3614, { ALLOW_SAMPLE_SAVE: '1' })
+  const B = 'http://localhost:3614/api/draft'
+  const put = (rev, note) => fetch(B, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rev, state: { films: [], slots: [], note } }) })
+  try {
+    await wait(3614)
+    assert.deepEqual(await (await fetch(B)).json(), { rev: 0, state: null })
+    assert.equal((await (await put(0, 'a')).json()).rev, 1)
+    assert.equal((await put(0, 'b')).status, 409)
+    assert.equal((await (await fetch(B)).json()).state.note, 'a')
+    assert.equal((await (await put(1, 'c')).json()).rev, 2)
+    assert.equal((await fetch(B, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"rev":2}' })).status, 400)
+  } finally {
+    s.kill()
+  }
+})
+
+test('the script checking in is remembered, and out of date playlists are listed for it', async () => {
+  const s = boot(3615, { ALLOW_SAMPLE_SAVE: '1', API_TOKEN: 'tok' })
+  const B = 'http://localhost:3615'
+  try {
+    await wait(3615)
+    assert.equal((await (await fetch(B + '/api/rows')).json()).scriptSeen, null)
+    const p = makePayload()
+    p.plan.playlists[0].items.find((i) => i.kind === 'trailer').cpl = 'Gone_TLR-1'
+    await post(B + '/api/plans', p)
+    const got = await (await fetch(B + '/api/in-use?today=2026-11-25', { headers: { Authorization: 'Bearer tok' } })).json()
+    assert.ok(got.problems.some((x) => /Gone_TLR-1/.test(x.text) && x.playlist && x.planId === 1), JSON.stringify(got.problems))
+    assert.ok((await (await fetch(B + '/api/rows')).json()).scriptSeen)
+  } finally {
+    s.kill()
+  }
+})

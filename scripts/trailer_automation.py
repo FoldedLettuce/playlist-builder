@@ -2253,6 +2253,7 @@ def fetch_in_use():
     try:
         url = PLAYLIST_APP_URL.rstrip("/") + "/api/in-use?today=" + today().isoformat()
         d = http_json(url, headers={"Authorization": "Bearer " + PLAYLIST_APP_TOKEN}, timeout=20)
+        RUN["stale"] = ["%s (plan #%s): %s" % (p.get("playlist"), p.get("planId"), p.get("text")) for p in d.get("problems", [])]
         return {t["cpl"]: t.get("lastDay", "") for t in d.get("trailers", []) if t.get("cpl")}, ""
     except Exception as e:
         return {}, "could not reach the playlist app (%s)" % e
@@ -2317,7 +2318,7 @@ def special_rows(S):
 #  safely (no dates, no run length for a Chevy, and so on) are left out and an alert says why.
 # ===================================================================================================
 PD_HEADER = ["role", "format", "title", "version", "rating", "release_date", "start_date", "end_date", "cpl_name",
-             "runtime_sec", "ffec_sec", "only_for_title", "notes", "except_titles"]
+             "runtime_sec", "ffec_sec", "only_for_title", "notes", "except_titles", "on_screens"]
 PD_ROLE_ORDER = ["FEATURE", "TRAILER", "SV_EARLY", "SV_LATE", "COKE", "CHEVY", "MARQUEE", "PRESHOW", "RATING_CARD"]
 SPECIAL_HEADER_ROW = "Special Advertisements"     # header of the hand-typed table on the Printout, same text as in TrailerManager.gs
 PD_RATINGS = ["G", "PG", "PG-13", "R"]
@@ -2357,7 +2358,7 @@ def _pd_row(role, fmt="", title="", version="", rating="", release="", start="",
             ffec=None, only="", notes="", exc=""):
     return {"role": role, "format": fmt, "title": title, "version": version, "rating": rating, "release_date": release,
             "start_date": start, "end_date": end, "cpl_name": cpl, "runtime_sec": _sec(runtime), "ffec_sec": _sec(ffec),
-            "only_for_title": only, "notes": notes, "except_titles": exc}
+            "only_for_title": only, "notes": notes, "except_titles": exc, "on_screens": ""}
 
 
 def parse_month_day_range(text, t, year=None):
@@ -2696,9 +2697,35 @@ def playlist_data(S, plan, printout, lookup, t=None, printout_ok=True):
             alerts.append("Playlist Data: SV ads for the week starting %s are not on the servers yet: %s" % (
                 "%d/%d" % (nxt.month, nxt.day), ", ".join(miss)))
 
+    # ---- which screens have it ("1,2"). Left blank while a projector has no scan at all, so nothing is reported missing by mistake ----
+    if all(any(l in d["hosts"] for d in inst.values()) for l in labels):
+        for r in rows:
+            r["on_screens"] = _on_screens(inst, r["cpl_name"])
+
     rows.sort(key=lambda r: (PD_ROLE_ORDER.index(r["role"]), r["format"], r["start_date"], r["title"].lower(),
                              r["only_for_title"].lower(), r["cpl_name"]))
     return [[r[h] for h in PD_HEADER] for r in rows], list(dict.fromkeys(alerts))
+
+
+def _on_screens(inst, name):
+    hosts = (inst.get(name) or {}).get("hosts", ())
+    return ",".join(str(i + 1) for i, (l, _) in enumerate(FTP_PROJECTORS) if l in hosts)
+
+
+def ingest_rows(plan):
+    """INGEST rows for the Playlist Data tab: trailers to get from the delivery server, and trailers only one projector has.
+    This is built from the emails and the projector scan. Nothing here ever connects to the delivery server (the QNAP)."""
+    rows = [_pd_row("INGEST", title=("%s %s" % (d["film"], d["ver"])).strip(), cpl=d["name"], notes=d["note"]) for d in plan["downloads"]]
+    if all(any(l in d["hosts"] for d in plan["inst"].values()) for l, _ in FTP_PROJECTORS):
+        for name, p in sorted(plan["managed"].items()):
+            on = _on_screens(plan["inst"], name)
+            if name in plan["deletes"] or not on or len(on.split(",")) == len(FTP_PROJECTORS):
+                continue
+            f = plan["film_of"](p)
+            r = _pd_row("INGEST", title=("%s %s" % (f["title"] or p["slug"], version_str(name))).strip(), cpl=name)
+            r["on_screens"] = on
+            rows.append(r)
+    return [[r[h] for h in PD_HEADER] for r in rows]
 
 
 def read_printout(S):
@@ -2940,7 +2967,7 @@ def healthcheck(S, plan, majors, dry=False):
 def compose_alerts(S, plan, specials, problems):
     """Builds {key: line} for everything that currently deserves attention, grouped by section."""
     t = today()
-    sec = {"dl": {}, "del": {}, "rv": {}, "sp": {}, "pd": {}, "pr": {}}
+    sec = {"dl": {}, "del": {}, "rv": {}, "sp": {}, "st": {}, "pd": {}, "pr": {}}
     seen = set()
     for d in plan["downloads"]:
         k = (d["film"], d["ver"])
@@ -2976,6 +3003,8 @@ def compose_alerts(S, plan, specials, problems):
                 "today" if end == t else "tomorrow", s["label"], _md(s["end"]))
     for a in plan.get("pd_alerts", []):
         sec["pd"]["pd:" + a] = a
+    for a in plan.get("stale", []):
+        sec["st"]["st:" + a] = a
     for i, pr in enumerate(problems):
         sec["pr"]["pr:" + pr] = pr
     return sec
@@ -3025,7 +3054,7 @@ def daily_digest(S, plan, specials, majors, dry=False):
     if waiting_ads:
         lines.append("**Ads downloaded but not on the projectors yet**")
         lines += ["- " + w for w in waiting_ads[:12]]
-    for key in ("dl", "del", "rv", "sp", "pd", "pr"):
+    for key in ("st", "dl", "del", "rv", "sp", "pd", "pr"):
         items = sorted(sec[key].values())
         if items:
             lines.append("**%s**" % SECTION_TITLES[key])
@@ -3059,7 +3088,7 @@ def run_log_line(S, plan, majors, minors, started):
 
 
 SECTION_TITLES = {"dl": "Trailers to DOWNLOAD", "del": "Trailers to DELETE", "rv": "Need a TMDB match (Slug Rules tab)",
-                  "sp": "Special ads", "pd": "Playlist Data tab", "pr": "Heads up"}
+                  "sp": "Special ads", "st": "Saved playlists that are OUT OF DATE", "pd": "Playlist Data tab", "pr": "Heads up"}
 
 
 def _alerted(S):
@@ -3115,7 +3144,7 @@ def send_alerts(S, plan, specials, problems, dry=False):
             _remember(S, current)
         return
     lines = []
-    for key in ("dl", "del", "rv", "sp", "pd", "pr"):
+    for key in ("st", "dl", "del", "rv", "sp", "pd", "pr"):
         new = [(k, v) for k, v in sec[key].items() if k not in already]
         if new:
             lines.append("**%s**" % SECTION_TITLES[key])
@@ -3256,6 +3285,9 @@ def run_cycle(dry=False):
         plan = build_plan(S, rules, inst_by_host)
         in_use, in_use_err = fetch_in_use()
         plan["kept"] = protect_deletes(plan, in_use, in_use_err)
+        if not in_use_err:                       # app down = keep the last answer, so the same alert is not posted twice
+            S["stale_last"] = RUN.pop("stale", [])
+        plan["stale"] = S.get("stale_last", [])
         if in_use is None and not in_use_err:
             problems.append("trailer keep rule is off (PLAYLIST_APP_URL and PLAYLIST_APP_TOKEN are blank)")
         elif in_use_err:
@@ -3274,6 +3306,7 @@ def run_cycle(dry=False):
                 pd_rows, plan["pd_alerts"] = playlist_data(S, plan, parse_printout(lines, today()),
                                                            lambda slug, hint: resolve_film(S, rules, slug, hint),
                                                            printout_ok=printout_ok or bool(lines))
+                pd_rows = pd_rows + ingest_rows(plan)
                 if KDM_ENABLED:
                     try:
                         pd_rows = pd_rows + kdm_rows()

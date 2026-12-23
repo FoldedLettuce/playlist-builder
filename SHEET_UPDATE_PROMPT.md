@@ -82,3 +82,8 @@ How each role is decided:
 Alerts go to the main Discord channel once each, under "Playlist Data tab": missing run length, feature without rating or FFEC, two ads active at once, next week's SV pairs missing (from 4 days before the new Monday), plus the left-out rows above.
 
 Needs a one time paste of the newest `scripts/TrailerManager.gs` into the sheet's Apps Script (new `printout` read action and a `plain` text option), then Deploy, Manage deployments, New version.
+
+
+## Status 2026-12-23: `on_screens` and INGEST
+
+The last column is `on_screens` (`1`, `2` or `1,2`, the screens whose projector has the CPL). It is blank for every row while a projector has no scan. `INGEST` rows list trailer files that still have to be ingested, with `on_screens` saying where one already is. The script never connects to the delivery server for this.

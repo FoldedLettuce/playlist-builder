@@ -99,6 +99,24 @@ class Header(unittest.TestCase):
         tab = [t for t in pl["tabs"] if t["name"] == "Playlist Data"][0]
         self.assertEqual((tab["mode"], tab["plain"], tab["headers"]), ("replace", True, ta.PD_HEADER))
 
+    def test_rows_say_which_screens_have_the_clip(self):
+        rows, _ = build()
+        self.assertTrue(all(r["on_screens"] in ("1", "2", "1,2") for r in rows), {r["cpl_name"]: r["on_screens"] for r in rows})
+
+    def test_a_projector_without_a_scan_reports_nothing(self):
+        def one_only(inst):
+            for d in inst.values():
+                d["hosts"] = {"Projector 1"}
+        self.assertEqual({r["on_screens"] for r in build(one_only)[0]}, {""})
+
+    def test_ingest_rows(self):
+        both, one = {"Projector 1", "Projector 2"}, {"Projector 2"}
+        plan = {"inst": {"A_TLR-1_S": {"hosts": both}, "B_TLR-1_S": {"hosts": one}, "Old_TLR-1_S": {"hosts": one}},
+                "managed": {n: {"slug": n} for n in ("A_TLR-1_S", "B_TLR-1_S", "Old_TLR-1_S")}, "deletes": {"Old_TLR-1_S": "old"},
+                "downloads": [{"name": "New_TLR-2_F", "film": "New", "ver": "TLR-2", "note": ""}], "film_of": lambda p: {"title": "B"}}
+        rows = [dict(zip(ta.PD_HEADER, r)) for r in ta.ingest_rows(plan)]
+        self.assertEqual([(r["role"], r["cpl_name"], r["on_screens"]) for r in rows], [("INGEST", "New_TLR-2_F", ""), ("INGEST", "B_TLR-1_S", "2")])
+
     def test_trailer_in_a_playlist_is_not_on_the_delete_tab(self):
         plan = {"inst": {}, "managed": {}, "downloads": [], "waiting": [], "deletes": {"Old_TLR-1": "28 days"}, "review": {},
                 "auto_ignored": {}, "status": {}, "film_of": None, "kept": {"Ice_TLR-1": ("Superseded", "in a playlist until 12/31")}}

@@ -77,7 +77,7 @@
     const rows = plans
       .filter((p) => !f || (p.label + ' ' + p.playlists + ' ' + p.note).toLowerCase().includes(f))
       .map(
-        (p) => `<tr class="plan-row" data-id="${p.id}"><td>#${p.id}</td><td class="nowrap">${esc(new Date(p.saved_at).toLocaleString())}</td><td>${esc(p.label)}${p.note ? `<div class="small text-muted">${esc(p.note)}</div>` : ''}</td>
+        (p) => `<tr class="plan-row" data-id="${p.id}"><td>#${p.id}</td><td class="nowrap">${esc(new Date(p.saved_at).toLocaleString())}</td><td>${esc(p.label)}${p.replaced_by ? ` <span class="badge badge-secondary">replaced by #${p.replaced_by}</span>` : ''}${p.note ? `<div class="small text-muted">${esc(p.note)}</div>` : ''}</td>
         <td class="small">${esc((p.playlists || '').split(' | ').join(', '))}</td>
         <td>${p.error_count ? `<span class="badge badge-danger">${p.error_count} error${p.error_count > 1 ? 's' : ''}</span> ` : ''}${p.warn_count ? `<span class="badge badge-warning">${p.warn_count} warn</span>` : ''}${!p.error_count && !p.warn_count ? '<span class="status-ok">&#10003;</span>' : ''}</td></tr>`
       )
