@@ -216,7 +216,7 @@ app.post('/api/plans', express.json({ limit: '4mb' }), (req, res) => {
 })
 
 /* ------------------------------------------------ recent playlists (builder) */
-// Only what the builder needs to remember a held over film: title, run dates, and the trailers it had.
+// Only what the builder needs to remember a held over film: title, run dates, the trailers it had, and clips added by hand.
 // Read-only and behind the staff login like everything else.
 app.get('/api/recent', (req, res) => {
   try {
@@ -242,6 +242,9 @@ app.get('/api/recent', (req, res) => {
           trailers: (pl.items || [])
             .filter((it) => it.kind === 'trailer' && it.cpl)
             .map((it) => ({ key: str(it.trailerKey, 200), cpl: str(it.cpl, 300), label: str(it.label, 200) })),
+          extras: (pl.items || [])
+            .filter((it) => it.kind === 'extra')
+            .map((it) => ({ label: str(it.label, 200), cpl: str(it.cpl, 300), runtime: Number(it.runtimeSec) || 0, where: str(it.where, 20) })),
         })
       }
     }
@@ -272,7 +275,7 @@ app.get('/api/in-use', (req, res) => {
     for (const pl of plan.playlists || []) {
       if (!pl.end || pl.end < today) continue
       for (const it of pl.items || []) {
-        if (it.kind !== 'trailer' || !it.cpl) continue
+        if ((it.kind !== 'trailer' && it.kind !== 'extra') || !it.cpl) continue // a trailer can also be added by hand as an extra clip
         const t = found.get(it.cpl) || { cpl: it.cpl, label: it.label, lastDay: '', playlists: [] }
         if (pl.end > t.lastDay) t.lastDay = pl.end
         if (!t.playlists.includes(pl.name)) t.playlists.push(pl.name)
