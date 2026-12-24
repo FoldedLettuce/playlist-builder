@@ -670,6 +670,134 @@ test('paste check: finds missing, extra and misplaced clips and missing cues', (
   assert.ok(PB.checkPaste(pl, known.slice().sort().join('\n'), known).ok === false, 'the content list alone is not a playlist')
 })
 
+// copied out of the real GDC playlist editor on 2026-12-24
+const GDC_REAL = `[00:00:00 - 00:01:00]
+1
+Black MOS 1min
+Cue:00:00:00[000] Show Start - Scope
+[00:01:00 - 00:14:12]
+2
+Fb-SV early-PG13 20261221
+[00:14:12 - 00:15:13]
+3
+KO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV
+Cue:00:14:12[008] Coke
+[00:15:13 - 00:16:13]
+4
+TRL.GMC.1126.478_chvyhol60_scope
+Cue:00:15:13[006] Trailers
+[00:16:13 - 00:17:51]
+5
+JumanjiOpenWorld_TLR-6_S_EN-XX_US_51_2K_SPE_20261210_INS_SMPTE_OV
+[00:17:51 - 00:19:51]
+6
+MAR.GEI.1126.533_geico26hol_scope
+[00:19:51 - 00:20:23]
+7
+DeSimone_PreShow_2024_scope_dcp
+Cue:00:19:51[012] Feature
+[00:20:23 - 00:20:28]
+8
+PG-13_RTG_S_EN-XX_2K_20251001
+[00:20:28 - 02:50:05]
+9
+4KCC
+AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV
+Cue:02:37:34[013] Credits
+[02:50:05 - 02:50:47]
+10
+4KCC
+AvengersDooms_PRO-Tag-2D_S_EN-EN-CCAP_US_51-HI-VI_4K_MRV_20261220_PXL_SMPTE_OV
+[02:50:47 - 02:50:52]
+11
+Black MOS 5sec
+Cue:02:50:47[019] Show End`
+const doomsday = () => {
+  const it = (label, cpl, runtime, cues, kind) => ({ label, cpl, runtime, kind: kind || 'x', cues: (cues || []).map(([l, at]) => ({ label: l, at: at || 0 })) })
+  return {
+    items: [
+      it('Black MOS 1min', 'Black MOS 1min', 60, [['Show Start - Scope']]),
+      it('SV ad (early)', 'Fb-SV early-PG13 20261221', 792.33),
+      it('Coke Flight 12 ad', 'KO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV', 60.9, [['Coke']]),
+      it('Chevy ad', 'TRL.GMC.1126.478_chvyhol60_scope', 60, [['Trailers']]),
+      it('Trailer 1: Jumanji: Open World', 'JumanjiOpenWorld_TLR-6_S_EN-XX_US_51_2K_SPE_20261210_INS_SMPTE_OV', 98.2),
+      it('Marquee ad (last trailer)', 'MAR.GEI.1126.533_geico26hol_scope', 120),
+      it('DeSimone PreShow', 'DeSimone_PreShow_2024_scope_dcp', 31.6, [['Feature']]),
+      it('Rating card PG-13', 'PG-13_RTG_S_EN-XX_2K_20251001', 5),
+      it('Avengers: Doomsday', 'AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV', 8977, [['Credits', 8226]]),
+      it('Added clip', 'Post Credits', 42, [], 'extra'),
+      it('Black MOS 5sec', 'Black MOS 5sec', 5, [['Show End']]),
+    ],
+  }
+}
+test('paste check: the real GDC text matches, a made up name for an added clip is fine', () => {
+  const r = PB.checkPaste(doomsday(), GDC_REAL, [])
+  assert.deepEqual(r.problems, [])
+  assert.ok(r.ok && r.timed)
+  assert.equal(r.clips, 11)
+  assert.equal(r.cues, 6)
+  assert.equal(r.total, U.parseDur('2:50:52'))
+  assert.deepEqual(r.notes, ['"Post Credits" is AvengersDooms_PRO-Tag-2D_S_EN-EN-CCAP_US_51-HI-VI_4K_MRV_20261220_PXL_SMPTE_OV on GDC'])
+  // Windows line ends, everything on one line, and names cut off with dots read the same
+  for (const t of [GDC_REAL.replace(/\n/g, '\r\n'), GDC_REAL.replace(/\n/g, ' '), GDC_REAL.replace('_20261129_PXL_SMPTE_OV', '\u2026').replace('_20261210_INS_SMPTE_OV', '...')]) {
+    assert.deepEqual(PB.checkPaste(doomsday(), t, []).problems, [])
+  }
+  assert.ok(PB.checkPaste(doomsday(), GDC_REAL.replace('-GEN_', '-GPG_'), []).ok)
+})
+test('paste check: every kind of mistake in the real GDC text is named', () => {
+  const look = (f) => PB.checkPaste(doomsday(), f(GDC_REAL), [])
+  const cut = (n) => (t) => t.split(/(?=\[\d\d:\d\d:\d\d - )/).filter((_, i) => i !== n).join('')
+  assert.deepEqual(look(cut(4)).problems, ['Missing: Jumanji: Open World'])
+  assert.deepEqual(look(cut(4)).rows, { 4: 'Missing' })
+  assert.deepEqual(look(cut(9)).problems, ['Missing: Post Credits'])
+  assert.deepEqual(look((t) => t.replace('Cue:00:14:12[008] Coke\n', '')).problems, ['Cue missing: Coke on Coke Flight 12 ad'])
+  assert.deepEqual(look((t) => t.replace('Show Start - Scope', 'Show Start - Flat')).problems, ['Cue missing: Show Start - Scope on Black MOS 1min', 'Cue that should not be there: Show Start - Flat on number 1'])
+  assert.deepEqual(look((t) => t.replace('Cue:02:37:34[013]', 'Cue:02:27:34[013]')).problems, ['Cue at the wrong time: Credits is at 2:27:35, it should be at 2:37:34'])
+  assert.deepEqual(look((t) => t.replace('Cue:00:15:13[006] Trailers\n', '').replace('_INS_SMPTE_OV\n', '_INS_SMPTE_OV\nCue:00:16:13[006] Trailers\n')).problems, ['Cue on the wrong clip: Trailers is on number 5, it should be on Chevy ad'])
+  assert.deepEqual(look((t) => t.replace('early-PG13 20261221', 'early-PG13 20261214')).problems, ['Wrong clip: number 2 is Fb-SV early-PG13 20261214, it should be SV ad (early)'])
+  assert.deepEqual(look((t) => t.replace('[02:50:47 - 02:50:52]\n11', '[02:50:47 - 02:52:47]\n11\nMAR.OLD\n[02:52:47 - 02:52:52]\n12').replace('Cue:02:50:47', 'Cue:02:52:47')).problems, ['Should not be there: number 11, MAR.OLD'])
+  assert.deepEqual(look((t) => t.replace('[02:50:47 - 02:50:52]', '[02:50:47 - 02:51:12]')).problems, ['Wrong length: Black MOS 5sec runs 0:25 on GDC and 0:05 here'])
+  const parts = GDC_REAL.split(/(?=\[\d\d:\d\d:\d\d - )/)
+  ;[parts[4], parts[5]] = [parts[5], parts[4]]
+  assert.match(look(() => parts.join('\n')).problems.join(), /^Wrong spot: .* it should be number \d$/)
+  assert.match(look(cut(0)).problems[0], /the top was not copied/)
+  assert.ok(look(() => '[00:00:00 - 00:01:00]\n1\nBlack MOS 1min\n[00:01:00 - 02:00:00]\n2\nOther').unreadable)
+})
+
+test('party playlists: one short backup per film, on both screens, in the framing of the film', () => {
+  const films = ['LONG_FTR', 'FLAT_FTR', 'F200_FTR'].map((k, i) => ({ id: 'f' + i, featureKey: k, start: '2026-11-23', end: '2026-11-25', slots: [['S1', 'S2', 'S3'][i]] }))
+  const plan = PB.buildPlan(PB.loadData(synth()), { films: films.concat({ id: 'again', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S4'] }) })
+  assert.equal(plan.parties.length, 3, 'a film that is in the plan twice gets one')
+  const [scope, flat, f200] = plan.parties
+  const cues = (p) => p.items.map((i) => i.cues.map((c) => c.label).join('+'))
+  assert.match(scope.name, /^PARTY /)
+  assert.deepEqual(scope.screenList, [1, 2])
+  assert.deepEqual(scope.items.map((i) => i.slot), ['black_start', 'preshow', 'card', 'feature', 'black_end'])
+  assert.deepEqual(cues(scope), ['Show Start - Scope', 'Feature', '', 'Credits', 'Show End'])
+  assert.deepEqual(cues(flat), ['Show Start - Flat', 'Feature', '', 'Credits', 'Show End'])
+  assert.deepEqual(cues(f200), ['Show Start - Flat', 'Feature', '', 'Projector F-200+Credits', 'Show End'])
+  assert.equal(scope.totalTC, scope.items.reduce((s, i) => s + i.runtime, 0))
+  assert.equal(f200.totalWall - f200.totalTC, 10)
+  assert.ok(!plan.playlists.some((p) => p.party) && !plan.schedule.some((e) => e.pl.party), 'never scheduled')
+  assert.ok(!JSON.stringify(PB.summarize(plan)).includes('PARTY'), 'never in a saved week')
+})
+test('party playlists: says so when the other screen has no key', () => {
+  const kdm = (cpl, notes) => row({ role: 'KDM', cpl_name: cpl, start_date: '2026-11-01 00:00', end_date: '2026-12-30 23:59', notes })
+  const rows = synth().concat(row({ role: 'KDM', cpl_name: '(key list)' }), kdm('LONG_FTR', 'B15262'))
+  const plan = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] })
+  assert.deepEqual(plan.parties[0].issues[1], { miss: '', key: '' })
+  assert.match(plan.parties[0].issues[2].key, /No key for Cinema 2/)
+  assert.ok(!plan.flags.some((f) => /Cinema 2/.test(f.text)), 'the backup never raises a flag for the week')
+})
+test('party playlists: the real PARTY Doomsday from the theatre passes the paste check', () => {
+  const d = doomsday().items
+  const pl = { items: [d[0], Object.assign({}, d[6], { runtime: 31.6 }), Object.assign({}, d[7], { runtime: 5.6 }), d[8], d[10]] }
+  const text = `[00:00:00 - 00:01:00]\n1\nBlack MOS 1min\nCue:00:00:00[000] Show Start - Scope\n[00:01:00 - 00:01:31]\n2\nDeSimone_PreShow_2024_scope_dcp\nCue:00:01:00[000] Feature\n[00:01:31 - 00:01:37]\n3\nPG-13_RTG_S_EN-XX_2K_20251001\n[00:01:37 - 02:31:13]\n4\n4KCC\nAvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV\nCue:02:18:43[001] Credits\n[02:31:13 - 02:31:18]\n5\nBlack MOS 5sec\nCue:02:31:13[021] Show End`
+  const r = PB.checkPaste(pl, text, [])
+  assert.deepEqual(r.problems, [])
+  assert.equal(r.cues, 4)
+})
+
 test('either Coke spot of the flight passes the paste check', () => {
   const rows = synth().map((x) => (x.role === 'COKE' ? Object.assign({}, x, { cpl_name: `KO60-FLT12-GEN_ADV_${x.format[0]}_X` }) : x))
   const pl = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] }).playlists[0]
@@ -681,6 +809,61 @@ test('keys are read out of a pasted KDM page', () => {
   assert.deepEqual(PB.keyInPaste(text, 'LONG_FTR', known), [{ from: '2026-11-26 00:01', to: '2026-12-04 23:59' }])
   assert.deepEqual(PB.keyInPaste(text, 'MID_FTR', known), [{ from: null, to: null }])
   assert.deepEqual(PB.keyInPaste(text, 'FLAT_FTR', known), [])
+})
+
+// copied out of the film details on the real GDC on 2026-12-24
+const KEYS_REAL = `CPL UUID: 897fa4cd-fc26-4b1f-b213-2fdc04f092ad
+CPL Title: IPlayRocky_FTR_F-200_EN-XX-CCAP_US_51-HI-VI_4K_AMGM_20260826_DLX_SMPTE_OV
+Duration: 02:08:16
+Certificate Validity: 19-04-2021 22:43:27 UTC - 16-04-2036 22:43:27 UTC
+Encrypted: Yes
+KDM/LDM List: KDM UUID: caade32b-f8a7-4d2d-89ae-020c0e93a1db
+KDM Annotation: IPlayRocky_FTR_F-200_EN-XX-CCAP_US_51-HI-VI_4K_AMGM_20260826_DLX_SMPTE_OV
+Stated Validity: 24-12-2026 06:01:00 UTC - 01-01-2027 09:59:00 UTC
+KDM UUID: cf8887a6-8f0d-4ed7-b407-1de00ddafdf8
+KDM Annotation: IPlayRocky_FTR_F-200_EN-XX-CCAP_US_51-HI-VI_4K_AMGM_20260826_DLX_SMPTE_OV
+Stated Validity: 17-12-2026 06:01:00 UTC - 25-12-2026 09:59:00 UTC(expire in 1 days)
+
+
+CPL UUID: b3a542af-1382-460c-847e-2cf47b4e810d
+CPL Title: AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV
+Duration: 02:29:37
+Certificate Validity: 13-09-2022 16:28:16 UTC - 22-09-2037 01:25:18 UTC
+Encrypted: Yes
+KDM/LDM List: KDM UUID: 5e63b41f-997e-40ca-9702-896f2dfb15fb
+KDM Annotation: AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV
+Stated Validity: 16-12-2026 06:00:00 UTC - 08-01-2027 10:00:00 UTC`
+test('keys: the real film details from GDC, day first and in UTC', () => {
+  const rocky = 'IPlayRocky_FTR_F-200_EN-XX-CCAP_US_51-HI-VI_4K_AMGM_20260826_DLX_SMPTE_OV'
+  const want = [
+    { cpl: rocky, id: 'caade32b-f8a7-4d2d-89ae-020c0e93a1db', from: '2026-12-24 00:01', to: '2027-01-01 03:59' },
+    { cpl: rocky, id: 'cf8887a6-8f0d-4ed7-b407-1de00ddafdf8', from: '2026-12-17 00:01', to: '2026-12-25 03:59' },
+    { cpl: 'AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV', id: '5e63b41f-997e-40ca-9702-896f2dfb15fb', from: '2026-12-16 00:00', to: '2027-01-08 04:00' },
+  ]
+  assert.deepEqual(PB.readKeys(KEYS_REAL), want)
+  assert.deepEqual(PB.readKeys(KEYS_REAL.replace(/\n/g, '\r\n')), want)
+  assert.deepEqual(PB.readKeys(KEYS_REAL.replace(/\n/g, ' ')), want, 'all on one line')
+  // only the last part, with and without the UUID line
+  const last = KEYS_REAL.split('KDM/LDM List: ')[2]
+  assert.deepEqual(PB.readKeys(last), [want[2]])
+  assert.deepEqual(PB.readKeys(last.slice(last.indexOf('KDM Annotation'))), [Object.assign({}, want[2], { id: '' })])
+  // no key on the projector, and summer time
+  assert.deepEqual(PB.readKeys('CPL UUID: 1\nCPL Title: A_FTR\nEncrypted: Yes\nKDM/LDM List: '), [{ cpl: 'A_FTR', none: true }])
+  assert.equal(PB.readKeys('KDM Annotation: A_FTR\nStated Validity: 03-07-2026 05:01:00 UTC - 10-07-2026 08:59:00 UTC')[0].from, '2026-07-03 00:01')
+  assert.deepEqual(PB.readKeys('hello'), [])
+})
+test('keys: two keys that follow each other cover a run, a hole between them does not', () => {
+  const shows = PB.showTimes([{ startDate: '2026-12-23', endDate: '2026-12-26', showtimeSec: 68400, featureStartSec: 69000, featureEndSec: 87000 }])
+  assert.deepEqual(shows.map((s) => s.to), ['2026-12-24 00:10', '2026-12-25 00:10', '2026-12-26 00:10', '2026-12-27 00:10'], 'a show can end after midnight')
+  const keys = PB.readKeys(KEYS_REAL).slice(0, 2)
+  assert.deepEqual(PB.keyGaps(keys, shows), [])
+  assert.deepEqual(PB.keyGaps([keys[1]], shows).map((s) => s.day), ['2026-12-25', '2026-12-26'])
+})
+test('party playlists: two keys for one film are enough', () => {
+  const kdm = (from, to) => row({ role: 'KDM', cpl_name: 'LONG_FTR', start_date: from, end_date: to, notes: 'B15262' })
+  const rows = synth().concat(row({ role: 'KDM', cpl_name: '(key list)' }), kdm('2026-11-01 00:00', '2026-11-25 03:59'), kdm('2026-11-24 00:01', '2026-12-04 03:59'))
+  const plan = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] })
+  assert.equal(plan.parties[0].issues[1].key, '')
 })
 
 test('a saved playlist is reported when the sheet moves on under it', () => {

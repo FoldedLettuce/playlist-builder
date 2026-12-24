@@ -45,6 +45,7 @@
     defaultPreshowSec: 31, // only used if the sheet has no PRESHOW row
     defaultRatingCardSec: 6, // only used if the sheet has no RATING_CARD row
     toleranceSec: 0.5,
+    timeZone: 'America/Chicago', // the theatre, GDC shows key times in UTC
     screens: {
       1: { name: 'Cinema 1', ip: '10.0.0.187', kdm: 'B15262' }, // kdm = the GDC server serial keys are made for
       2: { name: 'Cinema 2', ip: '10.0.0.188', kdm: 'B15074' },
@@ -204,6 +205,15 @@
       flag('error', `${f.pl.name}: ${text}`)
     }
   }
+
+  /** Every single show of these schedule entries, first to last. from and to are theatre time, feature start to feature end. */
+  function showTimes(entries) {
+    return entries
+      .flatMap((e) => dateRange(e.startDate, e.endDate).map((day) => ({ day, showSec: e.showtimeSec, from: stamp(day, e.featureStartSec), to: stamp(day, Math.ceil(e.featureEndSec)) })))
+      .sort((a, b) => a.from.localeCompare(b.from))
+  }
+  /** The shows no key covers from start to end. Two keys that follow each other are fine as long as every show fits in one. */
+  const keyGaps = (keys, shows) => shows.filter((s) => !keys.some((k) => k.from <= s.from && k.to >= s.to))
 
   // Every clip has to be on the projector of each screen the playlist is built on (after any theatre swap).
   // Clips the script did not report on (typed in by hand, older data) are left alone.
@@ -630,6 +640,48 @@
     }
   }
 
+  /**
+   * The backup playlist of a film: "PARTY Title". No ads and no trailers, so staff can load it fast when something goes wrong.
+   * Everything is in the film's own framing from the first second, so a Flat film opens with Show Start - Flat here and needs
+   * no Projector Flat cue. An F-200 film switches on the film itself. It is on both screens, whichever one the film plays on.
+   */
+  function partyPlaylist(ctx, cfg, runs, schedule) {
+    const film = runs[0]
+    const start = runs.map((f) => f.start).sort()[0]
+    const end = runs.map((f) => f.end).sort().slice(-1)[0]
+    const scope = film.framing === 'SCOPE'
+    const warnings = []
+    const ad = (role) => findAd(ctx, role, start, film.rating, scope ? 'SCOPE' : 'FLAT', film.title).ad
+    const pre = ad('PRESHOW')
+    const card = ad('RATING_CARD')
+    const word = scope ? 'scope' : 'flat'
+    if (!pre) warnings.push({ level: 'warn', text: `No PRESHOW row in the sheet, assumed ${cfg.defaultPreshowSec}s` })
+    if (!card) warnings.push({ level: 'warn', text: `No ${film.rating} RATING_CARD row in the sheet, assumed ${cfg.defaultRatingCardSec}s` })
+    const cue = (label, at) => ({ label, at: at || 0, pause: /^Projector /.test(label) ? cfg.pauseSec : 0 })
+    const feat = film.feature
+    const items = [
+      { kind: 'black', slot: 'black_start', label: 'Black MOS 1min', cpl: cfg.names.blackStart, runtime: cfg.blackStartSec, cues: [cue(`Show Start - ${scope ? 'Scope' : 'Flat'}`)] },
+      { kind: 'preshow', slot: 'preshow', label: 'DeSimone PreShow', cpl: pre ? pre.cpl : `(DeSimone PreShow ${word})`, runtime: pre ? pre.runtime : cfg.defaultPreshowSec, cues: [cue('Feature')] },
+      { kind: 'card', slot: 'card', label: `Rating card ${film.rating}`, cpl: card ? card.cpl : `(${film.rating} rating card ${word})`, runtime: card ? card.runtime : cfg.defaultRatingCardSec, cues: [] },
+      { kind: 'feature', slot: 'feature', label: film.title, cpl: feat.cpl, runtime: feat.runtime, cues: film.framing === 'F200' ? [cue('Projector F-200')] : [] },
+      { kind: 'black', slot: 'black_end', label: 'Black MOS 5sec', cpl: cfg.names.blackEnd, runtime: cfg.blackEndSec, cues: [cue('Show End')] },
+    ]
+    if (feat.ffec != null && feat.ffec < feat.runtime) items[3].cues.push(cue('Credits', feat.ffec))
+    else warnings.push({ level: 'warn', text: 'No FFEC marker time for the feature, so the Credits cue cannot be placed' })
+    items.forEach((it) => (it.note = ''))
+    const totalTC = items.reduce((s, i) => s + i.runtime, 0)
+    const pauses = items.reduce((s, i) => s + i.cues.reduce((x, c) => x + c.pause, 0), 0)
+    // what would stop it from playing on a screen, from the first to the last show of the run
+    const shows = showTimes(schedule.filter((e) => runs.includes(e.pl.film)))
+    const issues = {} // screen -> { miss: clips that are not there, key: what is wrong with the key file }
+    for (const n of [1, 2]) {
+      const miss = items.filter((it) => ((c) => c && c.on && !c.on.includes(n))(ctx.clips.get(it.cpl)))
+      const key = shows.map((s) => keyIssue(ctx, cfg, feat.cpl, n, s.from, s.to)).find(Boolean)
+      issues[n] = { miss: miss.length ? `Not on ${cfg.screens[n].name} yet: ${miss.map((it) => it.label).join(', ')}` : '', key: key || '' }
+    }
+    return { party: true, id: `party|${feat.cpl}`, name: `PARTY ${film.title}`, title: film.title, film, start, end, items, warnings, issues, trailers: [], removed: [], screenList: [1, 2], draft: false, totalTC, totalWall: totalTC + pauses }
+  }
+
   function buildSegmentPlaylist(ctx, cfg, film, seg) {
     const [lo, hi] = cfg.trailerRange
     const ideal = cfg.preshowIdealMin * 60
@@ -986,7 +1038,10 @@
     for (const pl of playlists) pl.screenList = [...pl.screens].sort()
     checkContent(ctx, cfg, playlists, flag)
     flags.sort((a, b) => ({ error: 0, warn: 1, info: 2 })[a.level] - ({ error: 0, warn: 1, info: 2 })[b.level])
-    return { cfg, films, playlists, schedule: entries, theater, flags, closed: [...closed].sort() }
+    const byFeature = new Map()
+    for (const f of films) byFeature.set(f.feature.cpl, (byFeature.get(f.feature.cpl) || []).concat(f))
+    const parties = [...byFeature.values()].map((runs) => partyPlaylist(ctx, cfg, runs, entries))
+    return { cfg, films, playlists, parties, schedule: entries, theater, flags, closed: [...closed].sort() }
   }
 
   /** Theatre assignment for one day. Mutates show.screen / gapBefore / status. */
@@ -1173,10 +1228,124 @@
   }
 
   /**
-   * Compares text copied from the GDC playlist editor with the playlist. The page also lists all other content,
-   * so it looks for the stretch that fits the playlist best and only judges that part.
+   * Reads what the GDC playlist editor gives when the whole playlist is highlighted and copied. Per clip:
+   *   [00:14:12 - 00:15:13]   where it plays, whole seconds, the frames are cut off
+   *   3                       its number
+   *   4KCC                    badges, only on some clips
+   *   KO60-FLT12-GEN_ADV_...  the name, GDC may cut a long one off with dots
+   *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist and [frames]
+   * Line breaks are not needed. Returns [] when there are no timecodes in the text.
+   */
+  function readGdc(text, known) {
+    const names = (known || []).slice().sort((a, b) => b.length - a.length)
+    const spans = [...String(text).matchAll(/\[\s*(\d+:\d\d:\d\d)\s*[-\u2013]\s*(\d+:\d\d:\d\d)\s*\]/g)]
+    return spans.map((m, i) => {
+      const body = text.slice(m.index + m[0].length, i + 1 < spans.length ? spans[i + 1].index : undefined)
+      const cues = []
+      const rest = body.replace(/Cue:\s*(\d+:\d\d:\d\d)(?:\s*\[(\d+)\])?[ \t]*([^\r\n[]*?)[ \t]*(?=Cue:|[\r\n]|$)/g, (_, at, frames, label) => {
+        cues.push({ label: label.trim(), at: parseDur(at) + (Number(frames) || 0) / 24 })
+        return '\n'
+      })
+      const raw = rest.trim().replace(/^\d+(?=\s)\s*/, '').replace(/^(?:(?:4K|2K|3D|CC|OC|AD|HI|VI|HFR|HDR|SUB)+\s+)+/, '').split(/[\r\n]/)[0].trim()
+      return { start: parseDur(m[1]), end: parseDur(m[2]), name: names.find((n) => raw.endsWith(n)) || raw, cues }
+    }).filter((c) => c.name)
+  }
+
+  /**
+   * Compares text copied from the GDC playlist editor with the playlist: clips, order, lengths and cues.
+   * problems = what to fix, notes = fine but good to know, rows = item index -> what is wrong with that line.
    */
   function checkPaste(pl, text, known) {
+    const got = readGdc(text, known.concat(pl.items.map((i) => i.cpl)))
+    if (!got.length) return checkNames(pl, text, known)
+    if (got[0].start > 0) return { ok: false, unreadable: true, problems: [`That starts at ${fmtHMS(got[0].start)}, so the top was not copied. Highlight from the first line of the playlist`] }
+    const problems = []
+    const notes = []
+    const rows = {}
+    const bad = (i, short, long) => {
+      if (i != null) rows[i] = rows[i] ? `${rows[i]}, ${short.toLowerCase()}` : short
+      problems.push(long)
+    }
+    const want = pl.items
+    const title = (it) => (it.kind === 'extra' ? it.cpl : it.label.replace(/^Trailer \d+: /, ''))
+    const len = (g) => g.end - g.start
+    const near = (it, g) => Math.abs(it.runtime - len(g)) <= 1.5 // GDC cuts the frames off both ends
+    const min = (x) => fmtHMS(x).replace(/^0:0?/, '')
+    const same = (it, g) => {
+      const cut = /^(.*?)\s*(?:\u2026|\.\.\.)$/.exec(g.name)
+      return cut ? cut[1].length >= 8 && plain(it.cpl).startsWith(plain(cut[1])) : plain(it.cpl) === plain(g.name)
+    }
+    const pairs = longest(want, got, same)
+    if (pairs.length < Math.min(3, want.length)) return { ok: false, unreadable: true, problems: ['That is a different playlist'] }
+    const at = new Map(pairs) // item -> clip on GDC
+    const free = new Set(got.keys())
+    pairs.forEach(([, g]) => free.delete(g))
+    const lost = want.map((_, i) => i).filter((i) => !at.has(i))
+    // the clips GDC has between the neighbours of a missing one
+    const gap = (i) => {
+      let a = -1
+      let b = got.length
+      for (const [w, g] of at) {
+        if (w < i) a = Math.max(a, g)
+        if (w > i) b = Math.min(b, g)
+      }
+      return [...free].filter((g) => g > a && g < b)
+    }
+    for (const i of lost.slice()) {
+      // a clip added by hand can have a made up name, so the right length in the right spot is enough
+      if (want[i].kind !== 'extra' && !/^\(/.test(want[i].cpl || '(')) continue
+      const g = gap(i).find((x) => near(want[i], got[x]))
+      if (g == null) continue
+      at.set(i, g)
+      free.delete(g)
+      lost.splice(lost.indexOf(i), 1)
+      notes.push(`${want[i].kind === 'extra' ? `"${want[i].cpl}"` : title(want[i])} is ${got[g].name} on GDC`)
+    }
+    for (const i of lost) {
+      const moved = [...free].find((g) => same(want[i], got[g]))
+      const other = moved == null ? gap(i)[0] : null
+      if (moved != null) {
+        free.delete(moved)
+        bad(i, 'Wrong spot', `Wrong spot: ${title(want[i])} is number ${moved + 1}, it should be number ${i + 1}`)
+      } else if (other != null) {
+        free.delete(other)
+        bad(i, 'Wrong clip', `Wrong clip: number ${other + 1} is ${got[other].name}, it should be ${title(want[i])}`)
+      } else bad(i, 'Missing', `Missing: ${title(want[i])}`)
+    }
+    free.forEach((g) => bad(null, '', `Should not be there: number ${g + 1}, ${got[g].name}`))
+    for (const [i, g] of at) if (!near(want[i], got[g])) bad(i, 'Wrong length', `Wrong length: ${title(want[i])} runs ${min(len(got[g]))} on GDC and ${min(want[i].runtime)} here`)
+
+    // cues: right name, on the right clip, at the right time
+    const word = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim()
+    const left = got.flatMap((g, n) => g.cues.map((c) => ({ n, c })))
+    const open = []
+    let cues = 0
+    want.forEach((it, i) =>
+      it.cues.forEach((c) => {
+        cues++
+        const k = left.findIndex((x) => x.n === at.get(i) && word(x.c.label) === word(c.label))
+        if (k === -1) return void open.push({ it, i, c })
+        const [hit] = left.splice(k, 1)
+        const off = hit.c.at - got[hit.n].start - c.at
+        if (Math.abs(off) > 2) bad(i, 'Cue time off', `Cue at the wrong time: ${c.label} is at ${fmtHMS(hit.c.at)}, it should be at ${fmtHMS(got[hit.n].start + c.at)}`)
+      })
+    )
+    open.forEach(({ it, i, c }) => {
+      const k = left.findIndex((x) => word(x.c.label) === word(c.label))
+      // a clip that is not there is already reported, so its cue is only worth a line when it ended up somewhere else
+      if (k === -1) return void (at.has(i) && bad(i, `No ${c.label} cue`, `Cue missing: ${c.label} on ${title(it)}`))
+      const [hit] = left.splice(k, 1)
+      bad(i, `No ${c.label} cue`, `Cue on the wrong clip: ${c.label} is on number ${hit.n + 1}, it should be on ${title(it)}`)
+    })
+    left.forEach((x) => bad(null, '', `Cue that should not be there: ${x.c.label} on number ${x.n + 1}`))
+    return { ok: !problems.length, problems, notes, rows, cuesSeen: true, timed: true, clips: want.length, cues, total: got[got.length - 1].end }
+  }
+
+  /**
+   * The same without timecodes, for text that only has the clip names. The GDC page also lists all other content,
+   * so it looks for the stretch that fits the playlist best and only judges that part.
+   */
+  function checkNames(pl, text, known) {
     const want = pl.items.filter((it) => it.cpl && it.cpl[0] !== '(').map((it) => ({ it, name: plain(it.cpl) }))
     const hits = namesIn(text, known.concat(pl.items.map((i) => i.cpl)))
     if (!hits.length) return { ok: false, unreadable: true, problems: ['No clip names found in that text. Copy the playlist part of the GDC Edit page and paste it here'] }
@@ -1204,7 +1373,7 @@
     })
     spare.forEach((h) => problems.push(`Should not be there: ${text.slice(h.at, h.end)}`))
     // cues, only when the paste shows any. A cue is looked for between its clip and the next one.
-    const lines = (from, to) => text.slice(from, to).split(/[\n\t]+/).map((x) => x.trim().toLowerCase())
+    const lines = (from, to) => text.slice(from, to).split(/[\n\t]+/).map((x) => x.trim().toLowerCase().replace(/^cue:\s*[\d:]*(\[\d+\])?\s*/, ''))
     const has = (ls, label) => ls.some((l) => l === label.toLowerCase() || l.startsWith(label.toLowerCase() + ' @') || l.startsWith(label.toLowerCase() + ' (') || /^\d/.test(l) && l.endsWith(' ' + label.toLowerCase()))
     const cues = pairs.flatMap(([w, h], n) => {
       const to = n + 1 < pairs.length ? part[pairs[n + 1][1]].at : Math.min(text.length, part[h].end + 300)
@@ -1214,6 +1383,52 @@
     const cuesSeen = cues.some((c) => c.seen)
     if (cuesSeen) cues.filter((c) => !c.seen).forEach((c) => problems.push(`Cue missing: ${c.label} on ${c.clip}`))
     return { ok: !problems.length, problems, cuesSeen }
+  }
+
+  // 'DD-MM-YYYY HH:MM:SS UTC' -> 'YYYY-MM-DD HH:MM' on the clock of the theatre
+  function fromUtc(x, timeZone) {
+    const m = /(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/.exec(x)
+    if (!m) return null
+    const at = new Date(Date.UTC(+m[3], m[2] - 1, +m[1], +m[4], +m[5]))
+    if (isNaN(at) || at.getUTCDate() !== +m[1]) return null
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(at).map((y) => [y.type, y.value]))
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
+  }
+  /**
+   * Reads the details GDC shows for a film (CPL Title, KDM/LDM List with one or more keys), one film or several after each other.
+   * Only the part from KDM Annotation down works too. Dates there are day first and in UTC, these come back in theatre time.
+   * Returns [{ cpl, id, from, to }], one per key, and { cpl, none: true } for a film whose list has no key.
+   */
+  function readKeys(text, cfgIn) {
+    const zone = Object.assign({}, DEFAULT_CFG, cfgIn || {}).timeZone
+    const marks = [...String(text).matchAll(/(CPL UUID|CPL Title|Duration|Certificate Validity|Encrypted|KDM\/LDM List|KDM UUID|KDM Annotation|Stated Validity)\s*:/g)]
+    const out = []
+    let film = null // { cpl, keys }
+    let id = ''
+    let note = ''
+    const done = () => {
+      if (film && film.cpl && film.list && !film.keys) out.push({ cpl: film.cpl, none: true })
+      film = null
+    }
+    marks.forEach((m, i) => {
+      const value = text.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : undefined).trim().split(/[\r\n]/)[0].trim()
+      if (m[1] === 'CPL UUID' || (m[1] === 'CPL Title' && film && film.cpl)) done()
+      if (m[1] === 'CPL UUID' || m[1] === 'CPL Title') film = film || { cpl: '', keys: 0, list: false }
+      if (m[1] === 'CPL Title') film.cpl = value
+      if (m[1] === 'KDM/LDM List' && film) film.list = true
+      if (m[1] === 'KDM UUID') [id, note] = [value, '']
+      if (m[1] === 'KDM Annotation') note = value
+      if (m[1] !== 'Stated Validity') return
+      const [a, b] = value.split(/\s+-\s+/)
+      const from = fromUtc(a || '', zone)
+      const to = fromUtc(b || '', zone)
+      const cpl = (film && film.cpl) || note
+      if (film) film.keys++
+      if (cpl && from && to) out.push({ cpl, id, from, to })
+      id = note = ''
+    })
+    done()
+    return out
   }
 
   /** Looks a CPL up in text copied from the GDC KDM page. from and to are null when no dates could be read next to it. */
@@ -1332,7 +1547,7 @@
 
   return {
     RATINGS, DEFAULT_CFG, DEFAULT_SLOTS, EXTRA_SPOTS,
-    diffPlaylists, checkTotal, checkPaste, keyInPaste, savedProblems,
+    diffPlaylists, checkTotal, checkPaste, readGdc, readKeys, showTimes, keyGaps, keyInPaste, savedProblems,
     loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
     defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },
