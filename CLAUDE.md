@@ -126,7 +126,7 @@ There is no browser test suite. After UI edits, run `npm test`, then load the pa
     -> Watchtower on vm1-public-apps pulls it on its daily run (4am) and restarts the container
     -> to deploy right now:  cd ~/stacks/playlist-builder && docker compose pull && docker compose up -d
 
-Rollback: pin an older image with a `docker-compose.override.yml`, the steps are in the README. Watchtower stays on a pinned `:sha-` tag, so it does not jump back. Everything added to the draft or the database has to stay readable by the version before it, or a rollback breaks. The last version before ShowKeeper is the git tag `before-showkeeper` (`sha-e410030`).
+Rollback: pin an older image with a `docker-compose.override.yml`, the steps are in the README. Watchtower stays on a pinned `:sha-` tag, so it does not jump back. Everything added to the draft or the database has to stay readable by the version before it, or a rollback breaks. The last version before ShowKeeper is commit `e410030` (image `:sha-e410030`).
 
 The compose file, `.env.example`, and README have the setup steps. History lives in the `pb-db` Docker volume, so back it up (README has the command) and never run `docker compose down -v`.
 
