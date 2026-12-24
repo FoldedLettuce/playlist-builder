@@ -1233,7 +1233,8 @@
    *   3                       its number, sometimes stuck to the times and the badges: [..]44KCC is number 4 with 4K and CC
    *   4KCC                    badges, only on some clips
    *   KO60-FLT12-GEN_ADV_...  the name, GDC may cut a long one off with dots
-   *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist and [frames]
+   *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist. The number in brackets is part of that same
+   *                           second, but not always frames (638 was seen), so it is not used
    * Line breaks are not needed. Returns [] when there are no timecodes in the text.
    */
   function readGdc(text, known) {
@@ -1242,8 +1243,8 @@
     return spans.map((m, i) => {
       const body = text.slice(m.index + m[0].length, i + 1 < spans.length ? spans[i + 1].index : undefined)
       const cues = []
-      const rest = body.replace(/Cue:\s*(\d+:\d\d:\d\d)(?:\s*\[(\d+)\])?[ \t]*([^\r\n[]*?)[ \t]*(?=Cue:|[\r\n]|$)/g, (_, at, frames, label) => {
-        cues.push({ label: label.trim(), at: parseDur(at) + (Number(frames) || 0) / 24 })
+      const rest = body.replace(/Cue:\s*(\d+:\d\d:\d\d)(?:\s*\[\d+\])?[ \t]*([^\r\n[]*?)[ \t]*(?=Cue:|[\r\n]|$)/g, (_, at, label) => {
+        cues.push({ label: label.trim(), at: parseDur(at) })
         return '\n'
       })
       // the number is on its own, stuck to the badges, or stuck to the name (then it has to be the one that belongs here)
@@ -1385,6 +1386,108 @@
     const cuesSeen = cues.some((c) => c.seen)
     if (cuesSeen) cues.filter((c) => !c.seen).forEach((c) => problems.push(`Cue missing: ${c.label} on ${c.clip}`))
     return { ok: !problems.length, problems, cuesSeen }
+  }
+
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+  /**
+   * Reads the list view of the GDC scheduler, highlighted and copied:
+   *   December 26, 2026
+   *   Saturday
+   *   15:19 - 18:10    SVW51 Doomsday
+   * Returns { 'YYYY-MM-DD': [{ start, end, name }] } with every day from the first to the last one in the text, times in
+   * seconds. A day in between without shows is an empty list. Shows above the first date can't be placed and are left out.
+   */
+  function readSchedule(text) {
+    const marks = [...String(text).matchAll(new RegExp(`(${MONTHS.join('|')})\\s+(\\d{1,2}),\\s*(\\d{4})|(\\d{1,2}):(\\d{2})\\s*[-\\u2013]\\s*(\\d{1,2}):(\\d{2})`, 'gi'))]
+    const days = {}
+    let day = ''
+    marks.forEach((m, i) => {
+      if (m[1]) {
+        day = `${m[3]}-${pad(MONTHS.indexOf(m[1].toLowerCase()) + 1)}-${pad(m[2])}`
+        days[day] = days[day] || []
+      } else if (day) {
+        const name = text.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : undefined).trim().split(/[\r\n]/)[0].trim()
+        days[day].push({ start: m[4] * 3600 + m[5] * 60, end: m[6] * 3600 + m[7] * 60, name })
+      }
+    })
+    const all = Object.keys(days).sort()
+    if (all.length) for (const d of dateRange(all[0], all[all.length - 1])) days[d] = days[d] || []
+    return days
+  }
+
+  // 'SVW51 Doomsday' is a fine name for 'SVW51 Avengers: Doomsday': same week, and every word is in the title
+  function nameParts(x) {
+    const m = /^\s*(svw\s*\d+(?:\.\d+)?)?\s*(.*)$/i.exec(x || '')
+    return { week: (m[1] || '').toLowerCase().replace(/\s+/g, ''), words: m[2].toLowerCase().replace(/['\u2019]/g, '').split(/[^a-z0-9]+/).filter(Boolean) }
+  }
+  const sameWords = (short, full) => short.words.length > 0 && short.words.every((w) => full.words.includes(w))
+
+  /**
+   * Compares what is on the GDC schedule of one screen (days of readSchedule(), collected over several pastes) with the plan.
+   * GDC cuts the seconds off, so 15:19:32 has to read 15:19. One minute off still passes, with a note, because the seconds
+   * can't be seen. Days that were not pasted yet are in waiting. Days outside of the plan are ignored.
+   * entries = schedule entry -> { bad: [days], waiting: [days] }
+   */
+  function checkSchedule(plan, screen, got) {
+    const mine = plan.schedule.filter((e) => e.screen === screen)
+    const entries = new Map(mine.map((e) => [e, { bad: [], waiting: [] }]))
+    const want = mine.flatMap((e) => dateRange(e.startDate, e.endDate).map((day) => ({ e, day, start: parseDur(e.startClock) })))
+    const planDays = plan.schedule.flatMap((e) => [e.startDate, e.endDate]).concat(plan.closed || []).sort()
+    const problems = new Map() // text -> days, so the same mistake on four days is one line
+    const notes = new Map()
+    const say = (map, text, day) => map.set(text, (map.get(text) || []).concat(day))
+    const waiting = []
+    const checked = []
+    const hm = (x) => fmtClock(x).slice(0, 5)
+    const minute = (x) => Math.floor(x / 60)
+    const closed = new Set(plan.closed || [])
+    for (const day of planDays.length ? dateRange(planDays[0], planDays[planDays.length - 1]) : []) {
+      const due = want.filter((w) => w.day === day)
+      if (!got[day]) {
+        if (due.length) waiting.push(day)
+        due.forEach((w) => entries.get(w.e).waiting.push(day))
+        continue
+      }
+      checked.push(day)
+      const left = got[day].slice()
+      const take = (test) => {
+        const k = left.findIndex(test)
+        return k === -1 ? null : left.splice(k, 1)[0]
+      }
+      const bad = (w, text) => {
+        entries.get(w.e).bad.push(day)
+        say(problems, text, day)
+      }
+      const off = (w, g) => Math.abs(minute(g.start) - minute(w.start))
+      const late = []
+      for (const w of due) {
+        const g = take((x) => off(w, x) === 0) || take((x) => off(w, x) === 1)
+        if (!g) {
+          late.push(w)
+          continue
+        }
+        const pl = w.e.pl
+        const a = nameParts(g.name)
+        const b = nameParts(pl.name)
+        const other = plan.playlists.find((p) => p !== pl && nameParts(p.name).week === a.week && sameWords(a, nameParts(p.name)))
+        if (a.week !== b.week || (!sameWords(a, b) && other)) {
+          bad(w, `Wrong playlist: ${hm(g.start)} plays ${g.name || 'a playlist without a name'}, it should be ${pl.name}`)
+          continue
+        }
+        if (!sameWords(a, b)) say(notes, `${g.name} at ${hm(g.start)} should be ${pl.name}, make sure that is the one`, day)
+        if (off(w, g)) say(notes, `${pl.name} shows ${hm(g.start)} and should show ${hm(w.start)}, so check the seconds (${w.e.startClock})`, day)
+        // with or without the reframe pauses, it is not known which one GDC shows
+        const ends = [pl.totalTC, pl.totalWall].map((x) => minute((w.start + x) % 86400))
+        if (!ends.some((x) => Math.abs(x - minute(g.end)) <= 1 + off(w, g))) say(notes, `${pl.name} at ${hm(g.start)} ends at ${hm(g.end)} on GDC and at ${hm((w.start + pl.totalTC) % 86400)} here, so the playlist has a different length`, day)
+      }
+      for (const w of late) {
+        const g = take((x) => ((a, b) => a.week === b.week && sameWords(a, b))(nameParts(x.name), nameParts(w.e.pl.name)))
+        bad(w, g ? `Wrong time: ${w.e.pl.name} starts at ${hm(g.start)}, it should be ${w.e.startClock}` : `Missing: ${w.e.pl.name} at ${w.e.startClock}`)
+      }
+      left.forEach((g) => say(problems, closed.has(day) ? `Closed that day, but ${g.name} is on at ${hm(g.start)}` : `Should not be there: ${g.name} at ${hm(g.start)}`, day))
+    }
+    const flat = (map) => [...map].map(([text, days]) => ({ text, days }))
+    return { checked, waiting, problems: flat(problems), notes: flat(notes), entries }
   }
 
   // 'DD-MM-YYYY HH:MM:SS UTC' -> 'YYYY-MM-DD HH:MM' on the clock of the theatre
@@ -1549,7 +1652,7 @@
 
   return {
     RATINGS, DEFAULT_CFG, DEFAULT_SLOTS, EXTRA_SPOTS,
-    diffPlaylists, checkTotal, checkPaste, readGdc, readKeys, showTimes, keyGaps, keyInPaste, savedProblems,
+    diffPlaylists, checkTotal, checkPaste, readGdc, readKeys, showTimes, keyGaps, readSchedule, checkSchedule, keyInPaste, savedProblems,
     loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
     defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },

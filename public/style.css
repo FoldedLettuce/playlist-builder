@@ -92,7 +92,7 @@ html[data-theme="light"] #nav a.on { border-bottom-color: var(--ink); }
 .foot .next { margin-left: auto; max-width: 330px; overflow: hidden; text-overflow: ellipsis; }
 .foot #totalMsg:empty { display: none; }
 .foot .big { font-size: 1.25rem; margin-left: 4px; }
-.foot #total { width: 290px; }
+.foot #total, .foot #booked { width: 290px; }
 .foot #noteBox { width: 220px; }
 .foot #totalMsg { flex: 1 1 200px; }
 

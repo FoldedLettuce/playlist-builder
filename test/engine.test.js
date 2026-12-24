@@ -752,7 +752,7 @@ test('paste check: every kind of mistake in the real GDC text is named', () => {
   assert.deepEqual(look(cut(9)).problems, ['Missing: Post Credits'])
   assert.deepEqual(look((t) => t.replace('Cue:00:14:12[008] Coke\n', '')).problems, ['Cue missing: Coke on Coke Flight 12 ad'])
   assert.deepEqual(look((t) => t.replace('Show Start - Scope', 'Show Start - Flat')).problems, ['Cue missing: Show Start - Scope on Black MOS 1min', 'Cue that should not be there: Show Start - Flat on number 1'])
-  assert.deepEqual(look((t) => t.replace('Cue:02:37:34[013]', 'Cue:02:27:34[013]')).problems, ['Cue at the wrong time: Credits is at 2:27:35, it should be at 2:37:34'])
+  assert.deepEqual(look((t) => t.replace('Cue:02:37:34[013]', 'Cue:02:27:34[013]')).problems, ['Cue at the wrong time: Credits is at 2:27:34, it should be at 2:37:34'])
   assert.deepEqual(look((t) => t.replace('Cue:00:15:13[006] Trailers\n', '').replace('_INS_SMPTE_OV\n', '_INS_SMPTE_OV\nCue:00:16:13[006] Trailers\n')).problems, ['Cue on the wrong clip: Trailers is on number 5, it should be on Chevy ad'])
   assert.deepEqual(look((t) => t.replace('early-PG13 20261221', 'early-PG13 20261214')).problems, ['Wrong clip: number 2 is Fb-SV early-PG13 20261214, it should be SV ad (early)'])
   assert.deepEqual(look((t) => t.replace('[02:50:47 - 02:50:52]\n11', '[02:50:47 - 02:52:47]\n11\nMAR.OLD\n[02:52:47 - 02:52:52]\n12').replace('Cue:02:50:47', 'Cue:02:52:47')).problems, ['Should not be there: number 11, MAR.OLD'])
@@ -812,6 +812,19 @@ test('paste check: the number can be stuck to the times and the badges', () => {
   assert.match(r.notes[0], /is AvengersDooms_PRO-Tag/)
   // number, badges and name all on one line
   assert.deepEqual(PB.checkPaste(doomsday(), GDC_REAL.replace(/\]\n(\d+)\n(4KCC\n)?/g, (m, n, b) => `]${n}${b ? '4KCC ' : ''}`), []).problems, [])
+})
+
+test('paste check: the number in brackets after a cue time is not added to it', () => {
+  // copied out of the real GDC on 2026-12-24
+  const text = `[00:00:00 - 00:01:00]1\nBlack MOS 1min\nCue:00:00:00[000] Show Start - Scope\n[00:01:00 - 00:14:12]2\nFb-SV early-PG13 20261221\n[00:14:12 - 00:20:27]3\nFb-SV late-PG13 20261221\n[00:20:27 - 00:21:28]4\nKO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV\nCue:00:20:27[638] Coke\n[00:21:28 - 00:22:28]5\nTRL.GMC.1126.478_chvyhol60_scope\nCue:00:21:28[276] Trailers\n[00:22:28 - 00:24:56]64K\nArtificial_TLR-1_S_EN-XX_CA_51_4K_EP_20261106_DLX_SMPTE_OV\n[00:24:56 - 00:28:16]74KCC\nAvengersDooms_TLR-7-2D_S_EN-EN-CCAP_US-GB_51-HI_4K_DI_20261120_DLX_SMPTE_OV\n[00:28:16 - 00:30:16]8\nMAR.GEI.1126.533_geico26hol_scope\n[00:30:16 - 00:30:48]9\nDeSimone_PreShow_2024_scope_dcp\nCue:00:30:16[023] Feature\n[00:30:48 - 00:30:53]10\nPG-13_RTG_S_EN-XX_2K_20251001\n[00:30:53 - 02:31:34]114KCC\nJumanjiOpnWrld_FTR_S_EN-EN-CCAP_OV_51-HI-VI_4K_SPE_20261210_PXB_SMPTE_OV\nCue:02:22:42[002] Credits\n[02:31:34 - 02:31:39]12\nBlack MOS 5sec\nCue:02:31:34[002] Show End`
+  const d = doomsday().items
+  const it = (label, cpl, runtime, cues) => ({ label, cpl, runtime, kind: 'x', cues: cues || [] })
+  const items = [d[0], d[1], it('SV ad (late)', 'Fb-SV late-PG13 20261221', 375.3), d[2], d[3], it('Artificial', 'Artificial_TLR-1_S_EN-XX_CA_51_4K_EP_20261106_DLX_SMPTE_OV', 148.6), it('Avengers: Doomsday', 'AvengersDooms_TLR-7-2D_S_EN-EN-CCAP_US-GB_51-HI_4K_DI_20261120_DLX_SMPTE_OV', 200), d[5], d[6], d[7], it('Jumanji: Open World', 'JumanjiOpnWrld_FTR_S_EN-EN-CCAP_OV_51-HI-VI_4K_SPE_20261210_PXB_SMPTE_OV', 7240.4, [{ label: 'Credits', at: 6708 }]), d[10]]
+  const r = PB.checkPaste({ items }, text, [])
+  assert.deepEqual(r.problems, [])
+  assert.equal(r.clips, 12)
+  assert.equal(r.cues, 6)
+  assert.match(PB.checkPaste({ items }, text.replace('Cue:00:20:27[638]', 'Cue:00:20:40[638]'), []).problems.join(), /Coke is at 0:20:40, it should be at 0:20:27/)
 })
 
 test('either Coke spot of the flight passes the paste check', () => {
@@ -880,6 +893,48 @@ test('party playlists: two keys for one film are enough', () => {
   const rows = synth().concat(row({ role: 'KDM', cpl_name: '(key list)' }), kdm('2026-11-01 00:00', '2026-11-25 03:59'), kdm('2026-11-24 00:01', '2026-12-04 03:59'))
   const plan = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] })
   assert.equal(plan.parties[0].issues[1].key, '')
+})
+
+// copied out of the list view of the real GDC scheduler on 2026-12-24
+const day = (date, name, a, b, week) => `${date}\n${name}\n${a} - ${a.startsWith('15') ? '18:10' : '21:10'}\t\t${week} Doomsday\n${b} - 21:10\t\t${week} Doomsday`
+const BOOKED_REAL = [day('December 26, 2026', 'Saturday', '15:19', '18:19', 'SVW51'), day('December 27, 2026', 'Sunday', '15:19', '18:19', 'SVW51'), day('December 28, 2026', 'Monday', '15:20', '18:20', 'SVW52'), day('December 29, 2026', 'Tuesday', '15:20', '18:20', 'SVW52'), day('December 30, 2026', 'Wednesday', '15:20', '18:20', 'SVW52')].join('\n')
+const bookedPlan = () => {
+  const pl = (name, total) => ({ name, totalTC: total, totalWall: total })
+  const [a, b] = [pl('SVW51 Avengers: Doomsday', 10252), pl('SVW52 Avengers: Doomsday', 10210)]
+  const e = (p, startDate, endDate, startClock) => ({ pl: p, screen: 1, startDate, endDate, startClock })
+  return { playlists: [a, b], closed: ['2026-12-25', '2026-12-31'], schedule: [e(a, '2026-12-26', '2026-12-27', '15:19:32'), e(a, '2026-12-26', '2026-12-27', '18:19:32'), e(b, '2026-12-28', '2026-12-30', '15:20:14'), e(b, '2026-12-28', '2026-12-30', '18:20:14'), e(b, '2027-01-01', '2027-01-01', '15:20:14')] }
+}
+test('schedule check: the real GDC list, one month at a time', () => {
+  const plan = bookedPlan()
+  const got = PB.readSchedule(BOOKED_REAL)
+  assert.deepEqual(Object.keys(got), ['2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30'])
+  assert.deepEqual(got['2026-12-26'][0], { start: 15 * 3600 + 19 * 60, end: 18 * 3600 + 10 * 60, name: 'SVW51 Doomsday' })
+  for (const t of [BOOKED_REAL.replace(/\n/g, '\r\n'), BOOKED_REAL.replace(/[\n\t]+/g, ' ')]) assert.deepEqual(Object.values(PB.readSchedule(t)).map((x) => x.map((y) => y.start)), Object.values(got).map((x) => x.map((y) => y.start)))
+  const r = PB.checkSchedule(plan, 1, got)
+  assert.deepEqual([r.problems, r.notes], [[], []])
+  assert.deepEqual(r.waiting, ['2027-01-01'])
+  assert.deepEqual([...r.entries.values()].map((x) => x.waiting.length), [0, 0, 0, 0, 1])
+  const jan = PB.readSchedule('January 1, 2027\nFriday\n15:20 - 18:10\t\tSVW52 Doomsday')
+  assert.deepEqual(PB.checkSchedule(plan, 1, Object.assign({}, got, jan)).waiting, [])
+  assert.deepEqual(PB.readSchedule('nothing here'), {})
+})
+test('schedule check: every kind of mistake is named, with its days', () => {
+  const look = (f) => PB.checkSchedule(bookedPlan(), 1, PB.readSchedule(f(BOOKED_REAL)))
+  const only = (r) => r.problems.map((p) => `${p.text} ${p.days.map((d) => d.slice(8)).join()}`)
+  assert.deepEqual(only(look((t) => t.replace('18:19 - 21:10\t\tSVW51 Doomsday\n', ''))), ['Missing: SVW51 Avengers: Doomsday at 18:19:32 26'])
+  assert.deepEqual(only(look((t) => t.replace(/15:20/g, '15:30'))), ['Wrong time: SVW52 Avengers: Doomsday starts at 15:30, it should be 15:20:14 28,29,30'])
+  assert.deepEqual(only(look((t) => t.replace(/SVW52/g, 'SVW51'))), ['Wrong playlist: 15:20 plays SVW51 Doomsday, it should be SVW52 Avengers: Doomsday 28,29,30', 'Wrong playlist: 18:20 plays SVW51 Doomsday, it should be SVW52 Avengers: Doomsday 28,29,30'])
+  assert.deepEqual(only(look((t) => t + '\n21:30 - 23:00\t\tSVW52 Doomsday')), ['Should not be there: SVW52 Doomsday at 21:30 30'])
+  assert.deepEqual(only(look((t) => t + '\nDecember 31, 2026\nThursday\n15:20 - 18:10\t\tSVW52 Doomsday')), ['Closed that day, but SVW52 Doomsday is on at 15:20 31'])
+  // a day in the middle that has nothing on it is not in the list at all
+  assert.deepEqual(only(look((t) => t.replace(/December 29[^]*?(?=December 30)/, ''))), ['Missing: SVW52 Avengers: Doomsday at 15:20:14 29', 'Missing: SVW52 Avengers: Doomsday at 18:20:14 29'])
+  const near = look((t) => t.replace('15:19', '15:20'))
+  assert.deepEqual(near.problems, [])
+  assert.match(near.notes[0].text, /shows 15:20 and should show 15:19, so check the seconds \(15:19:32\)/)
+  assert.match(look((t) => t.replace('18:10', '18:02')).notes[0].text, /ends at 18:02 on GDC and at 18:10 here/)
+  assert.match(look((t) => t.replace('SVW51 Doomsday', 'SVW51 AVG')).notes[0].text, /make sure that is the one/)
+  // days before and after the plan are somebody else's
+  assert.deepEqual(only(look((t) => 'December 20, 2026\nSunday\n15:00 - 17:00\t\tSVW50 Old\n' + t)).length, 0)
 })
 
 test('a saved playlist is reported when the sheet moves on under it', () => {
