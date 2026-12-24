@@ -169,11 +169,14 @@
     const count = (name) => (d.tabs[name] ? d.tabs[name].rows.filter((r) => r.some((x) => x !== '') && !/:$/.test(r[0])).length : 0)
     const box = (name, title, open, extra) => `<details class="card mb-2" ${open ? 'open' : ''}><summary class="card-header py-2"><b>${title}</b> <span class="text-muted small">(${count(name)})</span></summary><div class="card-body p-2">${table(name, extra)}</div></details>`
     const when = (t) => esc(new Date(t).toLocaleString())
+    const way = pair.way
+    const wayHtml = !way ? '' : `<div>${way.via === 'token' ? '<span class="status-ok">&#10003;</span> Connected with the shared token from the .env files. ' : ''}<span class="small text-muted">Last came in through <span class="mono">${esc(way.path)}</span>, ${when(way.at)}.${way.path === '/api/in-use' ? ' That is the old address, so the <span class="mono">/api/*</span> proxy rule is not working yet.' : ''}</span></div>`
     const pairHtml = `<div class="card mb-3" id="pairing"><div class="card-body p-2">
+      ${wayHtml}
       ${pair.pending.map((k) => `<div class="alert alert-warning py-2 mb-2"><b>${esc(k.name)}</b> wants to connect (${esc(k.ip)}, ${when(k.askedAt)}). Its code is <b class="mono" style="font-size:1.2rem">${k.code}</b>. Only approve it if Discord shows the same code.
         <button class="btn btn-sm btn-success ml-2" data-approve="${k.id}">Codes match, approve</button> <button class="btn btn-sm btn-outline-danger" data-unpair="${k.id}">Reject</button></div>`).join('')}
       ${pair.paired.map((k) => `<div><span class="status-ok">&#10003;</span> Connected: <b>${esc(k.name)}</b> <span class="mono small">${k.code}</span> <span class="small text-muted">${k.lastSeen ? 'last seen ' + when(k.lastSeen) : 'approved, connects on its next run'}</span> <button class="btn btn-sm btn-outline-danger ml-2" data-unpair="${k.id}">Disconnect</button></div>`).join('')}
-      ${pair.open ? (pair.pending.length ? '' : '<div class="small text-muted">Waiting for the theatre PC to ask. It does that on its next run (every 15 minutes) and posts its code to Discord.</div>') : `<button class="btn btn-sm btn-outline-secondary mt-1" data-pairopen>Pair a computer</button> <span class="small text-muted">New computers can't ask right now. This opens it for an hour.</span>`}</div></div>`
+      ${pair.open ? (pair.pending.length ? '' : way ? '<div class="small text-muted">Open for a new computer to ask, for up to an hour. One that is already connected does not ask.</div>' : '<div class="small text-muted">Waiting for the theatre PC to ask. It does that on its next run (every 15 minutes) and posts its code to Discord.</div>') : `<button class="btn btn-sm btn-outline-secondary mt-1" data-pairopen>Pair a computer</button> <span class="small text-muted">New computers can't ask right now. This opens it for an hour.</span>`}</div></div>`
     const wirePairing = () => {
       const go = async (method, body) => {
         try {

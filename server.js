@@ -363,10 +363,18 @@ const SCRIPT_PATHS = ['/api/script', '/api/in-use']
 function scriptOnly(req, res, next) {
   const h = req.headers.authorization || ''
   const token = h.startsWith('Bearer ') ? h.slice(7) : ''
-  if (token && CONFIG.apiToken && safeEq(token, CONFIG.apiToken)) return next()
+  // which address and which way in the script used last, shown on the admin page
+  const note = (via) => setSetting('script_way', JSON.stringify({ via, path: req.baseUrl + req.path, at: new Date().toISOString() }))
+  if (token && CONFIG.apiToken && safeEq(token, CONFIG.apiToken)) {
+    note('token')
+    return next()
+  }
   if (token) {
     const id = crypto.createHash('sha256').update(token).digest('hex')
-    if (db.prepare('UPDATE script_keys SET last_seen = ? WHERE id = ? AND approved_at IS NOT NULL').run(new Date().toISOString(), id).changes) return next()
+    if (db.prepare('UPDATE script_keys SET last_seen = ? WHERE id = ? AND approved_at IS NOT NULL').run(new Date().toISOString(), id).changes) {
+      note('paired')
+      return next()
+    }
   }
   res.status(401).json({ error: 'bad token' })
 }
@@ -556,7 +564,7 @@ if (adminOn) {
   app.get(ADMIN + '/api/pairing', requireAdmin, (req, res) => {
     noindex(res)
     const all = db.prepare('SELECT * FROM script_keys ORDER BY asked_at DESC').all().map((k) => ({ id: k.id, code: codeOf(k.id), name: k.name, ip: k.ip, askedAt: k.asked_at, approvedAt: k.approved_at, lastSeen: k.last_seen }))
-    res.json({ open: pairingOpen(), pending: all.filter((k) => !k.approvedAt), paired: all.filter((k) => k.approvedAt) })
+    res.json({ way: JSON.parse(getSetting('script_way') || 'null'), open: pairingOpen(), pending: all.filter((k) => !k.approvedAt), paired: all.filter((k) => k.approvedAt) })
   })
   app.post(ADMIN + '/api/pairing', requireAdmin, express.json({ limit: '2kb' }), (req, res) => {
     noindex(res)

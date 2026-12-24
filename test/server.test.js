@@ -380,6 +380,8 @@ test('pairing: a computer only gets in after approval on the admin page, and the
     assert.equal(await use('theatre'), 200)
     assert.equal(await use('stranger'), 401)
     assert.equal((await ask('late', 'x')).status, 403, 'closed after the first approval')
+    const way = (await (await admin('GET')).json()).way
+    assert.deepEqual([way.via, way.path], ['paired', '/api/script'])
     assert.equal((await (await admin('GET')).json()).pending.length, 0)
     assert.equal((await admin('POST', { open: true })).status, 200)
     assert.equal((await ask('late', 'x')).status, 202, 'opened again on purpose')
