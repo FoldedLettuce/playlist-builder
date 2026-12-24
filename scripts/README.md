@@ -15,7 +15,7 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 
 1. Download `launcher.py` and `make_env.py` from this folder into that folder.
 2. `python make_env.py` adds any private settings still written inside your current script to `.env`. It never changes a value that is already filled in. Run `python make_env.py --show` to see which settings are filled (names only).
-3. Add the keep rule settings to `.env`: `PLAYLIST_APP_URL=https://your-app-address` and `PLAYLIST_APP_TOKEN=` the same text as `API_TOKEN` in the app's `.env` on vm1.
+3. Nothing to fill in for the playlist app. The PC asks to connect by itself, posts a code to Discord, and you approve it on the app's admin page, Trailers. (`PLAYLIST_APP_URL` and `PLAYLIST_APP_TOKEN` in `.env` still override that.)
 4. `python launcher.py --check` should say everything is ready.
 5. `python launcher.py --dry-run` shows what it would do.
 6. In Task Scheduler change the action from `trailer_automation.py` to `launcher.py`. Same folder, same 15 minute trigger.
@@ -38,7 +38,14 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 - `--get-ad "<link>"` downloads one ad ZIP right now (a Dropbox special or a Cielo link) and prints exactly what happened. Good for testing a link that failed
 - `--dump-installed` reads both projectors fresh into `installed_dump.csv` (names, run lengths, FFEC)
 
-## The Playlist Data tab (what the playlist builder app reads)
+## Where the data goes
+
+The script uploads the playlist data and every trailer list to the playlist app. The lists and the rules are on the app's admin page, Trailers.
+Once an upload went through, the sheet only gets Currently Downloaded and the special ads, which is what the Printout is made of. The other tabs say the list moved, and the Slug Rules tab does nothing anymore.
+`SHEET_ALL_TABS=True` in `.env` fills every tab again. If the app is down for more than a day that happens by itself.
+`python launcher.py --check` has a `Playlist app` line that says if uploads work.
+
+## The Playlist Data table (what the playlist builder app reads)
 
 Every run the script rebuilds the `Playlist Data` tab from what is on the projectors. Nobody types in it.
 

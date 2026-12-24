@@ -16,20 +16,19 @@
 - Script: every ad download goes through the certifi first opener and says exactly what failed, weekly ad folders are archived on day 7, finished weeks no longer show as "not ingested yet"
 - Script saves KDMs from email into a Keys folder (never uploads), full run details go to the LOG Discord channel, and the weekly ad cleanup also catches folders that do not end in `_chicago`
 
-## Up next (small, soon)
-- Switch the app to `DATA_SOURCE=sheet` on vm1 and check a real week's plan against a hand built one
-- Watch the first Dropbox special ad download on the theatre PC (test one by hand with `python trailer_automation.py --get-ad "<dropbox link>"`)
+- The script uploads straight to this app, the sheet is no longer the database. It only gets what the Printout is made of
+- Trailers page in the admin: needs review, to download, to delete, skipped, available, installed, special ads, status, and the slug rules with one click fixes
+- Booth sheet: the week's schedule and every playlist on paper
 
-## Next (the big one): trailer management moves into this app
-Goal: this app becomes the source of truth for trailers, ads, features and run lengths. The spreadsheet stops being the database.
-1. Move the trailer data (available, currently downloaded, download/delete lists, slug rules, special ads) into the app's database, with a UI in the admin page.
-2. `trailer_automation.py` talks to this app over an authenticated API (a token for the script) instead of writing to the sheet directly. It keeps doing the projector and email work. The app does the thinking and the bookkeeping.
-3. The app writes ONLY the Printout section of the spreadsheet, for the manager. Everything else stays private to Liam inside the app.
-4. The `Playlist Data` tab (interim bridge) goes away once step 2 is live. The builder reads straight from the database.
-5. Keep the same rules as today: never touch the Projector 1/2 "currently downloaded" columns by script, English 5.1 CCAP only, rating-based placement, the delete rules.
+## Check in real life
+- First Dropbox special ad download on the theatre PC (test one by hand with `python trailer_automation.py --get-ad "<dropbox link>"`)
+- The playlist and KDM paste boxes and the GDC folder filter against the real GDC pages
+
+## Decided against
+- Moving the download and delete decisions out of the Python script. They work, they are tested, and the app only needs to show them
+- Picking GPG or GEN Coke automatically. That pick is made by hand
+- Asking GDC for API access
 
 ## Later ideas (not promised)
-- KDM validity check per feature and screen, shown next to the schedule
-- GPG vs GEN Coke ad picked automatically by animated title
-- Download a week's plan as a one-page printable sheet for the booth
-- Compare a saved plan with what's actually loaded in GDC (after the Next work)
+- Move the Coke dates and special ads typed on the Printout into the admin page too, and let the app fill them in
+- Build the Printout from here and drop the sheet completely

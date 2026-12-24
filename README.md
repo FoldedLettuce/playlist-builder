@@ -17,13 +17,19 @@ Working on the code? Read `CLAUDE.md` first.
     npm start            # http://localhost:3000 using SAMPLE data (placeholder run lengths)
     npm test             # engine + server tests
 
-## Hook it to the real sheet
-1. Add the `Playlist Data` tab (see `SHEET_UPDATE_PROMPT.md`, hand that to the session that owns the sheet scripts).
-2. Google Cloud: create a service account, download its JSON key, save as `service-account.json` next to server.js.
-3. Share the Google Sheet with the service account's email address (Viewer is enough).
-4. Set `DATA_SOURCE=sheet`, `SHEET_ID`, `APP_USER`/`APP_PASS` and (optionally) `ADMIN_PASSWORD`/`ADMIN_PATH`. Either edit the CONFIG block at the top of `server.js` or use env vars.
+## Real data
+The trailer script on the theatre PC uploads to the app whenever something changed.
 
-The browser never sees Google credentials. It only calls `/api/rows`.
+1. If a proxy login sits in front of the app, let `/api/*` through without it and nothing else. All of it needs a key. The app lives at https://playlist-builder.foldedlettuce.xyz
+2. The PC asks to connect on its next run and posts a code to Discord.
+3. Open the admin page, Trailers. If the code matches, approve it. No other computer can ask after that, until you click "Pair a computer".
+
+The trailer lists and rules are on the admin page under Trailers.
+
+Fallback only, used until the first upload arrives: `DATA_SOURCE=sheet`, `SHEET_ID`, and a Google service account key saved as
+`service-account.json` (share the sheet with its email address, Viewer is enough).
+
+The browser never sees Google credentials. It only calls `/data/rows`.
 
 ## Deploy on vm1 with Docker (step by step)
 

@@ -7,6 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("ta", os.path.join(HERE, "trailer_automation.py"))
 ta = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ta)
+ta.PLAYLIST_APP_DEFAULT = ""      # tests never talk to the real app
 
 NS = "http://www.smpte-ra.org/schemas/429-7/2006/CPL"
 

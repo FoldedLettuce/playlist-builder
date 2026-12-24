@@ -4,12 +4,14 @@ import csv
 import importlib.util
 import os
 import unittest
+import urllib.error
 from datetime import date
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("ta", os.path.join(HERE, "trailer_automation.py"))
 ta = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ta)
+ta.PLAYLIST_APP_DEFAULT = ""      # tests never talk to the real app
 
 MONDAY = date(2026, 11, 23)
 PRINTOUT = [
@@ -450,6 +452,110 @@ class WholeRun(unittest.TestCase):
         self.assertTrue(tab["plain"])
         self.assertGreater(len(tab["rows"]), 40)
         self.assertEqual({r[0] for r in tab["rows"]}, {"FEATURE", "TRAILER", "SV_EARLY", "SV_LATE", "COKE", "CHEVY", "MARQUEE", "PRESHOW", "RATING_CARD", "KDM"})
+
+
+class Upload(unittest.TestCase):
+    """The same whole run, with a playlist app that takes uploads."""
+
+    def run_twice(self, app, runs=2, sheet_rules=None):
+        import tempfile
+        pushes, posts, asked = [], [], []
+        by_host = {}
+        with open(os.path.join(HERE, "fixtures", "installed_dump_sample.csv"), newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                by_host.setdefault(r["projector"], []).append({"name": r["name"], "kind": r["kind"], "issue": r["issue"], "cpl": r["cpl_id"],
+                                                                "folder": r["folder"], "dur": float(r["dur_sec"]) if r["dur_sec"] else None,
+                                                                "ffec": float(r["ffec_sec"]) if r["ffec_sec"] else None})
+
+        def fake_sheet(action, extra=None):
+            asked.append(action)
+            if action == "push":
+                pushes.append(extra)
+            return {"ok": True, "lines": PRINTOUT, "rules": sheet_rules or []}
+
+        def fake_http(url, data=None, headers=None, timeout=60):
+            if app.get("pairing"):
+                import hashlib
+                if url.endswith("/api/pair"):
+                    app.setdefault("asked", []).append(data)
+                    return {"status": "pending"}
+                key = headers["Authorization"][7:]
+                if not app.get("approved") or hashlib.sha256(key.encode()).hexdigest() != app["asked"][0]["id"]:
+                    raise urllib.error.HTTPError(url, 401, "no", {}, None)
+            if app.get("old_rule") and "/api/script" in url:
+                raise ValueError("a login page, not JSON")
+            if not url.startswith("http://app/api/in-use" if app.get("old_rule") else "http://app/api/script"):
+                raise AssertionError(url)
+            if app.get("down"):
+                raise OSError("down")
+            if data is None:
+                return {"trailers": [], "problems": [], "upload": True, "mark": app.get("mark", ""), "rules": app.get("rules")}
+            posts.append(data)
+            app["mark"] = data["mark"]
+            if "rules" in data and app.get("rules") is None:
+                app["rules"] = data["rules"]
+            return {"ok": True}
+
+        tmp = tempfile.mkdtemp()
+        new = {"DATA": tmp, "STATE_FILE": os.path.join(tmp, "s.json"), "LOG_FILE": os.path.join(tmp, "l.log"), "BULL_DIR": os.path.join(tmp, "b"),
+               "ADS_ENABLED": False, "SHEET_URL": "http://x", "SHEET_TOKEN": "t", "PLAYLIST_APP_URL": "http://app/", "PLAYLIST_APP_TOKEN": "" if app.get("pairing") else "k", "main_post": lambda S, t: app.setdefault("told", []).append(t) or True,
+               "sheet_call": fake_sheet, "http_json": fake_http, "ftp_scan_host": lambda label, host, hs: by_host[label],
+               "resolve_film": lambda S, rules, slug, hint: dict(lookup(slug, hint), id=slug.upper(), src="fake"), "TODAY_OVERRIDE": MONDAY}
+        saved = {k: getattr(ta, k) for k in new}
+        try:
+            for k, v in new.items():
+                setattr(ta, k, v)
+            for i in range(runs):
+                if app.get("down_after") == i:
+                    app["down"] = True
+                if app.get("pairing") and i == 2:
+                    app["approved"] = True
+                ta.run_cycle(dry=False)
+        finally:
+            for k, v in saved.items():
+                setattr(ta, k, v)
+        return pushes, posts, asked
+
+    def test_uploads_once_and_the_sheet_only_keeps_the_printout_data(self):
+        rules = [{"slug": "Hexed", "action": "KEEP", "tmdb": "", "release": "", "note": ""}]
+        app = {}
+        pushes, posts, asked = self.run_twice(app, 3, rules)
+        self.assertEqual(len(posts), 1, "nothing changed, so nothing is sent again")
+        self.assertEqual(posts[0]["rules"], rules, "the rules move over")
+        self.assertEqual(asked.count("rules"), 1, "after that the sheet is not asked for them")
+        pd = [t for t in posts[0]["tabs"] if t["name"] == "Playlist Data"][0]
+        self.assertEqual(pd["headers"], ta.PD_HEADER)
+        self.assertGreater(len(pd["rows"]), 30)
+        self.assertEqual(len(pushes), 1)
+        rows = {t["name"]: t["rows"] for t in pushes[0]["tabs"]}
+        self.assertGreater(len(rows["Currently Downloaded"]), 10)
+        self.assertIn("specials", pushes[0])
+        for name in rows:
+            if name != "Currently Downloaded":
+                self.assertEqual(len(rows[name]), 1, name)
+                self.assertIn("moved", rows[name][0][0])
+
+    def test_a_pc_without_a_token_asks_once_a_day_and_uploads_after_approval(self):
+        app = {"pairing": True}
+        pushes, posts, _ = self.run_twice(app, 4)
+        self.assertEqual(len({a["id"] for a in app["asked"]}), 1, "same key every run")
+        code = ("%s-%s" % (app["asked"][0]["id"][:4], app["asked"][0]["id"][4:8])).upper()
+        self.assertEqual(len([t for t in app["told"] if code in t]), 1)
+        self.assertEqual(len(posts), 1)
+        self.assertGreater(len([t for t in pushes[0]["tabs"] if t["name"] == "Playlist Data"][0]["rows"]), 30, "the sheet stays complete while waiting")
+
+    def test_a_proxy_that_only_lets_the_old_path_through_still_works(self):
+        _, posts, _ = self.run_twice({"old_rule": True})
+        self.assertEqual(len(posts), 1)
+
+    def test_app_down_from_the_start_keeps_the_sheet_complete(self):
+        pushes, posts, _ = self.run_twice({"down": True})
+        self.assertEqual(posts, [])
+        self.assertGreater(len([t for t in pushes[0]["tabs"] if t["name"] == "Playlist Data"][0]["rows"]), 30)
+
+    def test_a_short_outage_does_not_bring_the_tabs_back_or_use_the_old_rules(self):
+        pushes, posts, asked = self.run_twice({"down_after": 1}, 3)
+        self.assertEqual((len(pushes), len(posts), asked.count("rules")), (1, 1, 1))
 
 
 class BuilderCrash(unittest.TestCase):
