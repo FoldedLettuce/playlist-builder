@@ -2046,7 +2046,7 @@ def build_plan(S, rules, inst_by_host):
         if not film_of(p)["ok"]:
             h = hint_for(name, p["slug"])
             if film_of(p).get("src") == "implausible":
-                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a MAP rule on the admin page, Trailers" % (
+                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a rule on the admin page, Rules" % (
                     (film_of(p).get("release") or "")[:4])
             review.setdefault(p["slug"].upper(), (name, h))
 
@@ -2284,7 +2284,7 @@ def ask_to_pair(S, dry=False):
     except Exception as e:
         return "not connected to the playlist app, and it cannot be asked (%s). Is /api/* allowed through the proxy?" % e
     if status == "pending" and S.get("pair_told") != today().isoformat():
-        if main_post(S, "**Connect this PC to the playlist builder**\nOpen the admin page, Trailers. If the code there is `%s`, click approve. "
+        if main_post(S, "**Connect this PC to the playlist builder**\nOpen the admin page, Theatre PC. If the code there is `%s`, click approve. "
                         "If you see a different code, reject it, that is not this PC." % code):
             S["pair_told"] = today().isoformat()
     return "waiting to be approved on the playlist app's admin page (code %s)" % code

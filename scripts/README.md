@@ -15,7 +15,7 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 
 1. Download `launcher.py` and `make_env.py` from this folder into that folder.
 2. `python make_env.py` adds any private settings still written inside your current script to `.env`. It never changes a value that is already filled in. Run `python make_env.py --show` to see which settings are filled (names only).
-3. Nothing to fill in for the playlist app. The PC asks to connect by itself, posts a code to Discord, and you approve it on the app's admin page, Trailers. (`PLAYLIST_APP_URL` and `PLAYLIST_APP_TOKEN` in `.env` still override that.)
+3. Nothing to fill in for the playlist app. The PC asks to connect by itself, posts a code to Discord, and you approve it on the app's admin page, Theatre PC. (`PLAYLIST_APP_URL` and `PLAYLIST_APP_TOKEN` in `.env` still override that.)
 4. `python launcher.py --check` should say everything is ready.
 5. `python launcher.py --dry-run` shows what it would do.
 6. In Task Scheduler change the action from `trailer_automation.py` to `launcher.py`. Same folder, same 15 minute trigger.
@@ -40,7 +40,7 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 
 ## Where the data goes
 
-The script uploads the playlist data and every trailer list to the playlist app. The lists and the rules are on the app's admin page, Trailers.
+The script uploads the playlist data and every trailer list to the playlist app. The lists and the rules are on the app's admin page, Trailers and Rules.
 Once an upload went through, the sheet only gets Currently Downloaded and the special ads, which is what the Printout is made of. Every other tab except Printout can be deleted, and Currently Downloaded can be hidden (not deleted).
 `SHEET_ALL_TABS=True` in `.env` fills every tab again.
 `python launcher.py --check` has a `Playlist app` line that says if uploads work.

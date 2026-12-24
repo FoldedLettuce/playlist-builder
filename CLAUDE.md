@@ -4,7 +4,7 @@ Guide for Claude (and humans) working on this repo. Read it before changing anyt
 
 ## What this is
 
-A playlist and schedule generator for Bensenville Centre Theatre (two screens, GDC SR-1000 servers). The owner and developer is Liam, the in-house tech. Staff use the builder pages. Liam logs in with the button at the bottom of the menu and gets the admin pages in the same menu.
+ShowKeeper (the repo is still called playlist-builder), a playlist and schedule generator for Bensenville Centre Theatre (two screens, GDC SR-1000 servers). The owner and developer is Liam, the in-house tech. Staff use the builder pages. Liam logs in with the button at the top right and gets an Admin tab.
 
 You pick features, dates, and showtimes. The app tells you exactly what to build in each GDC playlist (clips, CPL names, cues, Screenvision ads, trailers) and the exact time code to schedule each one at. Every result is re-verified so the feature starts exactly 10:00 after the posted showtime.
 
@@ -24,9 +24,9 @@ Real data arrives by itself: the trailer script uploads it to `POST /api/script`
 | Path | Job |
 |---|---|
 | `public/engine.js` | ALL scheduling logic. Pure functions, no DOM, no network, no clock. Runs in the browser (`window.PB`) and in Node (`require`) |
-| `public/app.js`, `public/index.html` | The site. One page with a menu, the current page is in the address (`#home`, `#plan`, `#playlists`, `#schedule`, `#ingest`, and after login `#trailers`, `#rules`, `#history`, `#roadmap`). `render()` rebuilds the plan and calls `paint()`, which draws the current page. State is in `localStorage` key `pb-state-v1` and the shared draft |
+| `public/app.js`, `public/index.html` | The site. Tabs at the top, the current page is in the address: `#tonight`, `#plan`, `#edit/<playlist>`, `#cinema1/<job>`, `#cinema2/<job>`, and after login `#trailers`, `#rules`, `#history`, `#pc`, `#roadmap`. `render()` rebuilds the plan and calls `paint()`, which draws the current page. `jobsFor()` is the job list of one projector (ingest, keys, every playlist, schedule). State is in `localStorage` key `pb-state-v1` and the shared draft |
 | `public/admin.js` | The admin pages (`window.PBAdmin`). No secrets in it, all data comes from `/manage/api` and needs the login |
-| `public/style.css` | All styling, on top of Bootstrap. Colours are variables, dark and light sets at the top. Fonts are Barlow and Barlow Condensed from jsdelivr |
+| `public/style.css` | All styling, on top of Bootstrap. Colours are variables, dark (default) and light sets at the top, and they mean something: yellow = where you are or what to press, green = done, amber = look at this, red = problem. Fonts are IBM Plex Sans and Mono from jsdelivr |
 | `server.js` | Express server. CONFIG block at the top, sheet reader, `/data/rows`, `/data/plans`, `/healthz`, staff basic auth, admin routes |
 | `data/sample-rows.json` | Sample dataset in the `Playlist Data` tab shape. Real names and dates, PLACEHOLDER run lengths |
 | `tools/make_sample.py` | Regenerates the sample from the real `Current_Trailers.xlsx` |
@@ -43,10 +43,10 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 
 ### Script and app
 
-- Who gets in: a paired computer. The script makes its own secret (`app_key.txt` on the PC), sends only its sha256 to `POST /api/pair`, and posts a code to Discord. Liam compares the code on the admin page, Trailers, and approves. Asking is only possible while nothing ever connected, or for an hour after "Pair a computer". Never make approval automatic: the repo is public, so anybody can read how to ask. `API_TOKEN` = `PLAYLIST_APP_TOKEN` still works as a shared alternative.
+- Who gets in: a paired computer. The script makes its own secret (`app_key.txt` on the PC), sends only its sha256 to `POST /api/pair`, and posts a code to Discord. Liam compares the code on the admin page, Theatre PC, and approves. Asking is only possible while nothing ever connected, or for an hour after "Pair a computer". Never make approval automatic: the repo is public, so anybody can read how to ask. `API_TOKEN` = `PLAYLIST_APP_TOKEN` still works as a shared alternative.
 - One path, two methods. `GET /api/script` answers what the script needs (trailers in use, out of date playlists, slug rules, the `mark` of the last upload). `POST /api/script` takes the upload. Everything under `/api/` is script only and needs the key (only `/api/pair` answers without one), so Pangolin lets `/api/*` through and keeps the rest private. What the pages use is under `/data/` and has no login of its own when `APP_USER` is blank, so NEVER put a page route under `/api/`. `/api/in-use` is the old name and still works.
 - The script only uploads when its `mark` differs. The app refuses playlist data without rows or columns, so a bad run never empties the builder. A tab that is not sent keeps its last content.
-- Slug rules (`slug_rules`) live in the app and are edited on the admin page, Trailers. They came over from the sheet's Slug Rules tab once (`rules_ready`), that tab does nothing anymore.
+- Slug rules (`slug_rules`) live in the app and are edited on the admin page, Rules. They came over from the sheet's Slug Rules tab once (`rules_ready`), that tab does nothing anymore.
 - The sheet still gets `Currently Downloaded` and the special ads, because the Printout is built from them, and the script still reads the Coke dates and special ads typed on the Printout. The other tabs are not written anymore and can be deleted. `SHEET_ALL_TABS=True` in the PC's `.env` brings them back.
 - The download, delete and matching decisions stay in the Python script, where they are tested. The app shows them and holds the rules.
 
@@ -60,13 +60,14 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 - Playlist names are `SVW## Title`. SV weeks run Monday to Sunday. Week 1 is the first Monday of the calendar year, so Mon 2026-11-23 is SVW47. A playlist splits at every SV week boundary and whenever an ad changes mid-week (second period is `.5`, then `.6`). A film that opens after a mid-week switch is still the `.5` playlist.
 - Ads are picked by role, date window, rating, and format. A row with `only_for_title` beats the regular row (this is how a feature-specific SV late ad like the Godzilla one works). A row whose `except_titles` lists the film is skipped for that film only. Two equally good matches raise an "ambiguous" warning.
 - Cross promo: other films playing at the same time with the same rating or LOWER always get their trailer on this film's playlist, released or not, and the auto count never cuts them. A PG-13 film gets the PG film's trailer. The PG film never gets the PG-13 trailer.
-- Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, a non-empty list with nothing usable falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. Trailers stay the same for a whole SV week and only for that SV week. A held-over film whose new run starts in the middle of an SV week reuses the trailers (and taken out clips) of the saved playlist from that same SV week, read from `GET /data/recent` (staff login), so nobody has to rebuild an SVW playlist halfway through. The next SV week gets fresh picks. A mid-week ad change (`.5`) keeps the trailers too. That only works for plans that were saved with "Save this plan".
+- Hand-picked trailers: `film.trailerKeys` is an ordered list that replaces the automatic pick (unusable entries are dropped with a warning, a non-empty list with nothing usable falls back to automatic). The page lists every allowed trailer in a swap and add dropdown. Trailers stay the same for a whole SV week and only for that SV week. A held-over film whose new run starts in the middle of an SV week reuses the trailers (and taken out clips) of the saved playlist from that same SV week, read from `GET /data/recent` (staff login), so nobody has to rebuild an SVW playlist halfway through. The next SV week gets fresh picks. A mid-week ad change (`.5`) keeps the trailers too. That only works for plans that were saved with "Save week".
 - Hand edits: every clip except the feature can be taken out (`film.removed`, slot ids) and any clip can be added with a name and length (`film.extras`, spots in `EXTRA_SPOTS`). Any edit that touches the preshow locks the trailer list as it is, so a deleted trailer is NEVER replaced automatically. An empty `trailerKeys` list means no trailers on purpose. Trailer edits and taken out clips belong to one SV week (`film.weeks`, keyed by its Monday). Added clips go on every playlist of that film in the run. A cue whose clip was removed moves to the next clip that can carry it. Clips after the feature count toward the show end and turnaround. A held-over film keeps the added clips of its saved earlier run.
 - Short on time: when a turnaround is still under 15 minutes after trying the swap, trailers are cut one at a time down to one (least useful first, films also playing here last). Only if it is still under 5 minutes, the late SV ad goes (Screenvision allows that when short on time), then the last trailer. Always shown as a warning. Hand-edited playlists and a set trailer count are never cut unless the user clicks "Cut it down for me" (`canTrim`).
 - Closed days (`state.closed`, `input.closed`): no shows on them, the repeat count stops before them, and they never make an extra playlist.
 - Content: every clip has to be on the projector of each screen the playlist ends up on after a theatre swap (`checkContent()`). A missing feature is an error, anything else a warning.
 - Draft: when a week has no SV ads yet, the last known pair of that rating lends its LENGTH only (`standIn()`). The playlist is marked DRAFT and the missing ad stays an error.
-- Ready light: ads, content, key file (Keys folder on the PC), timing, key loaded (pasted from the GDC KDM page) and built right (total length or pasted playlist). The last two belong to the exact playlist content, any change resets built right.
+- Jobs: each projector has the same list, ingest, keys, one job per playlist, schedule. A playlist job is only done when the total length (or the pasted playlist) matches, and that result belongs to the exact playlist content, any change resets it. Keys are done when the pasted GDC KDM page covers the run or somebody ticks them, and a paste that says the key is missing always wins. Trailers that are not in this week's playlists never hold up the ingest job.
+- Ticks (`state.ticks`, group then keys): clips, change steps, keys and start times somebody checked off. They are shared with the draft, Undo skips them, a clip whose name or cues change loses its tick, and they clear when the default week moves on.
 - What changed: compares with a saved playlist or an earlier one in the same plan (`diffPlaylists()`).
 - Changing a film's start date sets the end to the first Thursday after it (`endForStart()`, a Thursday start ends Wednesday so it stays inside the 7 day cap). Typing an end date yourself keeps it. The TOP film on the page sets the dates for every film. Changing any other film only changes that film.
 - Manual playlist calculator (`manualTimes()`): showtime + how far into the playlist the feature starts + pauses gives the playlist start, feature start and end, show end and credits cue.
@@ -80,7 +81,7 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 
 ## History and admin (important)
 
-- "Save this plan" writes a permanent snapshot to SQLite at `db/history.db`. Plans can never be edited or deleted. SQLite triggers enforce it, and there is no delete or update endpoint. Never add one. Schema changes must be additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
+- "Save week" writes a permanent snapshot to SQLite at `db/history.db`. Plans can never be edited or deleted. SQLite triggers enforce it, and there is no delete or update endpoint. Never add one. Schema changes must be additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
 - Replacing: a new save can take over from older plans (`plan_replaced`, insert only). The old plan stays as it was and stops counting from the new plan's first day (`livePlans()`).
 - The shared draft (`draft` table, `/data/draft`) is one row that is overwritten all the time. It is not history. A save needs the current `rev`, so two computers never overwrite each other silently.
 - `GET /api/script` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
@@ -111,7 +112,7 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 | Which films default to which showtimes | `defaultFilmSlots()` |
 | Theatre swap logic | `assignScreens()` |
 | Short on time cuts | `nextCut()` in `buildPlan()`, `keepOrder()` |
-| Something on a page | `public/app.js` (`homePage()`, `planPage()`, `playlistsPage()`, `schedulePage()`, `ingestPage()`), looks in `public/style.css` |
+| Something on a page | `public/app.js` (`tonightPage()`, `planPage()`, `editPage()`, `cinemaPage()` with `ingestJob()`, `keysJob()`, `buildJob()`, `scheduleJob()`), looks in `public/style.css` |
 | Something on an admin page | `public/admin.js`, routes in `server.js` |
 
 ## Checking UI changes
@@ -125,7 +126,7 @@ There is no browser test suite. After UI edits, run `npm test`, then load the pa
     -> Watchtower on vm1-public-apps pulls it on its daily run (4am) and restarts the container
     -> to deploy right now:  cd ~/stacks/playlist-builder && docker compose pull && docker compose up -d
 
-Rollback: set `image:` in the compose file to an older `:sha-xxxxxxx` tag and `docker compose up -d`. Remove the Watchtower label while pinned, or it will jump back to `latest`.
+Rollback: pin an older image with a `docker-compose.override.yml`, the steps are in the README. Watchtower stays on a pinned `:sha-` tag, so it does not jump back. Everything added to the draft or the database has to stay readable by the version before it, or a rollback breaks. The last version before ShowKeeper is the git tag `before-showkeeper` (`sha-e410030`).
 
 The compose file, `.env.example`, and README have the setup steps. History lives in the `pb-db` Docker volume, so back it up (README has the command) and never run `docker compose down -v`.
 

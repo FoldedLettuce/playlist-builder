@@ -1,4 +1,4 @@
-# Playlist & Schedule Builder
+# ShowKeeper
 
 Pick the features, dates and showtimes. It tells you exactly what goes in each GDC playlist
 (clips, CPL names, cues) and the exact time code to schedule each one at.
@@ -7,8 +7,8 @@ Working on the code? Read `CLAUDE.md` first.
 
 ## What's in here
 - `/` the builder (staff login is basic auth in CONFIG)
-- **Save this plan** stores a snapshot forever in `db/history.db` (SQLite, built into Node 22, nothing extra to install). Saved plans can't be edited or deleted, not even by SQL. Back that file up.
-- **Admin login** at the bottom of the menu (only there when `ADMIN_PASSWORD` is set) adds the admin pages: trailer lists, rules, every saved plan (with reopen and a JSON export) and the roadmap. Use a long password.
+- **Save week** on Plan stores a snapshot forever in `db/history.db` (SQLite, built into Node 22, nothing extra to install). Saved plans can't be edited or deleted, not even by SQL. Back that file up.
+- **Admin login** at the top right (only there when `ADMIN_PASSWORD` is set) adds the admin pages: trailer lists, rules, every saved plan (with reopen and a JSON export) and the roadmap. Use a long password.
 - Sample data can't be saved (the history is permanent, so no junk goes in).
 - A film can run at most 7 days.
 
@@ -22,9 +22,9 @@ The trailer script on the theatre PC uploads to the app whenever something chang
 
 1. If a proxy login sits in front of the app, let `/api/*` through without it and nothing else. All of it needs a key. The app lives at https://playlist-builder.foldedlettuce.xyz
 2. The PC asks to connect on its next run and posts a code to Discord.
-3. Open the admin page, Trailers. If the code matches, approve it. No other computer can ask after that, until you click "Pair a computer".
+3. Open the admin page, Theatre PC. If the code matches, approve it. No other computer can ask after that, until you click "Pair a computer".
 
-The trailer lists and rules are on the admin page under Trailers.
+The trailer lists and rules are on the admin page under Trailers and Rules.
 
 Fallback only, used until the first upload arrives: `DATA_SOURCE=sheet`, `SHEET_ID`, and a Google service account key saved as
 `service-account.json` (share the sheet with its email address, Viewer is enough).
@@ -55,11 +55,26 @@ Watchtower then pulls it.
 - If you ever keep the package private, make a classic token with only `read:packages`, run `docker login ghcr.io` on vm1, and mount `~/.docker/config.json` into Watchtower as `/config.json`. It has to be the plain file with base64 `auths`, a credential helper won't work.
 - To deploy immediately instead of waiting for the daily run: `docker compose pull && docker compose up -d`.
 
+**Going back to an older version**
+
+Every version stays on GitHub as its own image, `:sha-` plus the first 7 characters of the commit on `main`. To go back to the one before ShowKeeper, on vm1:
+
+    cd ~/stacks/playlist-builder
+    printf 'services:\n  playlist-builder:\n    image: ghcr.io/foldedlettuce/playlist-builder:sha-e410030\n' > docker-compose.override.yml
+    docker compose up -d
+
+To return to the newest version:
+
+    rm docker-compose.override.yml
+    docker compose pull && docker compose up -d
+
+Saved weeks and the plan in progress stay where they are both ways. This only changes the site. The trailer script on the theatre PC follows `main`, and works with both versions.
+
 **Backups (do this, history is forever)**
 
     docker run --rm -v playlist-builder_pb-db:/db -v "$PWD":/out alpine tar czf /out/pb-db-$(date +%F).tar.gz -C /db .
 
-The admin page's "Export everything" button gives a JSON copy too. Never run `docker compose down -v`, it deletes the volume.
+The admin page's "Export all" button gives a JSON copy too. Never run `docker compose down -v`, it deletes the volume.
 
 ## How the rules are applied (engine.js)
 - Playlist start = posted showtime + 10:00 - preshow length. Seconds are exact, e.g. 15:12:36.
