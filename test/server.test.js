@@ -50,13 +50,12 @@ test('sample data cannot be saved by default (history is permanent, no junk)', a
   }
 })
 
-test('admin is off without a password, and the admin html is not publicly served', async () => {
+test('admin is off without a password', async () => {
   const s = boot(3602, {})
   try {
     await wait(3602)
     assert.equal((await fetch('http://localhost:3602/admin')).status, 404)
-    assert.equal((await fetch('http://localhost:3602/admin.html')).status, 404)
-    assert.equal((await fetch('http://localhost:3602/admin/admin.html')).status, 404)
+    for (const p of ['session', 'plans', 'trailers', 'export', 'rules']) assert.equal((await fetch('http://localhost:3602/manage/api/' + p)).status, 404)
   } finally {
     s.kill()
   }
@@ -74,35 +73,35 @@ test('save, admin login, browse, export, permanence', async () => {
     assert.equal(id, 1)
 
     // admin: locked until login
-    assert.equal((await fetch(B + '/x-secret/api/plans')).status, 401)
-    assert.equal((await fetch(B + '/admin')).status, 404, 'default path is not used')
-    assert.equal((await fetch(B + '/x-secret')).status, 200, 'page itself loads (login form)')
-    const bad = await post(B + '/x-secret/api/login', { password: 'nope' })
+    assert.equal((await fetch(B + '/manage/api/plans')).status, 401)
+    const old = await fetch(B + '/x-secret', { redirect: 'manual' })
+    assert.deepEqual([old.status, old.headers.get('location')], [302, '/#trailers'], 'the old address forwards to the site')
+    const bad = await post(B + '/manage/api/login', { password: 'nope' })
     assert.equal(bad.status, 401)
-    const good = await post(B + '/x-secret/api/login', { password: 'correct horse battery' })
+    const good = await post(B + '/manage/api/login', { password: 'correct horse battery' })
     assert.equal(good.status, 200)
     const cookie = good.headers.get('set-cookie').split(';')[0]
     assert.match(good.headers.get('set-cookie'), /HttpOnly/i)
     assert.match(good.headers.get('set-cookie'), /SameSite=Strict/i)
     const H = { cookie }
 
-    const list = await (await fetch(B + '/x-secret/api/plans', { headers: H })).json()
+    const list = await (await fetch(B + '/manage/api/plans', { headers: H })).json()
     assert.equal(list.length, 1)
     assert.match(list[0].playlists, /SVW47 Hexed/)
-    const det = await (await fetch(B + '/x-secret/api/plans/1', { headers: H })).json()
+    const det = await (await fetch(B + '/manage/api/plans/1', { headers: H })).json()
     assert.equal(det.note, 'test note')
     assert.equal(det.input.films[0].start, '2026-11-25')
     assert.ok(det.plan.schedule.length >= 2)
-    const hist = await (await fetch(B + '/x-secret/api/history/Hexed', { headers: H })).json()
+    const hist = await (await fetch(B + '/manage/api/history/Hexed', { headers: H })).json()
     assert.ok(hist.length >= 2)
-    const exp = await (await fetch(B + '/x-secret/api/export', { headers: H })).json()
+    const exp = await (await fetch(B + '/manage/api/export', { headers: H })).json()
     assert.equal(exp.length, 1)
-    const rm = await (await fetch(B + '/x-secret/api/roadmap', { headers: H })).text()
+    const rm = await (await fetch(B + '/manage/api/roadmap', { headers: H })).text()
     assert.match(rm, /Roadmap/)
 
     // forged / tampered cookie is rejected
     const forged = 'pb_admin=' + (Date.now() + 1e9) + '.deadbeef'
-    assert.equal((await fetch(B + '/x-secret/api/plans', { headers: { cookie: forged } })).status, 401)
+    assert.equal((await fetch(B + '/manage/api/plans', { headers: { cookie: forged } })).status, 401)
   } finally {
     s.kill()
   }
@@ -114,14 +113,26 @@ test('save, admin login, browse, export, permanence', async () => {
   db.close()
 })
 
+test('made up addresses do not get around the login limit', async () => {
+  const s = boot(3619, { ADMIN_PASSWORD: 'pw' })
+  try {
+    await wait(3619)
+    let last
+    for (let i = 0; i < 31; i++) last = await post('http://localhost:3619/manage/api/login', { password: 'bad' }, { 'X-Forwarded-For': '9.9.9.' + i })
+    assert.equal(last.status, 429)
+  } finally {
+    s.kill()
+  }
+})
+
 test('admin login is rate limited', async () => {
   const s = boot(3604, { ADMIN_PASSWORD: 'pw' })
   try {
     await wait(3604)
     let last
-    for (let i = 0; i < 6; i++) last = await post('http://localhost:3604/admin/api/login', { password: 'bad' + i })
+    for (let i = 0; i < 6; i++) last = await post('http://localhost:3604/manage/api/login', { password: 'bad' + i })
     assert.equal(last.status, 429)
-    assert.equal((await post('http://localhost:3604/admin/api/login', { password: 'pw' })).status, 429, 'even the right password waits')
+    assert.equal((await post('http://localhost:3604/manage/api/login', { password: 'pw' })).status, 429, 'even the right password waits')
   } finally {
     s.kill()
   }
@@ -316,14 +327,14 @@ test('script upload: token only, feeds the builder, never emptied by a bad run, 
     assert.equal((await ask()).rules.length, 1, 'the sheet rules are only taken once')
 
     // admin side
-    assert.equal((await fetch(B + '/admin/api/trailers')).status, 401)
-    assert.equal((await post(B + '/admin/api/rules', { slug: 'a', action: 'KEEP' })).status, 401)
-    const login = await post(B + '/admin/api/login', { password: 'pw' })
+    assert.equal((await fetch(B + '/manage/api/trailers')).status, 401)
+    assert.equal((await post(B + '/manage/api/rules', { slug: 'a', action: 'KEEP' })).status, 401)
+    const login = await post(B + '/manage/api/login', { password: 'pw' })
     const cookie = { Cookie: login.headers.get('set-cookie').split(';')[0] }
-    const t = await (await fetch(B + '/admin/api/trailers', { headers: cookie })).json()
+    const t = await (await fetch(B + '/manage/api/trailers', { headers: cookie })).json()
     assert.deepEqual(t.tabs.Delete.rows, [])
     assert.equal(t.tabs['Playlist Data'], undefined)
-    const rule = (b, method) => fetch(B + '/admin/api/rules', { method: method || 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, cookie), body: JSON.stringify(b) })
+    const rule = (b, method) => fetch(B + '/manage/api/rules', { method: method || 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, cookie), body: JSON.stringify(b) })
     assert.equal((await rule({ slug: 'New-Film', action: 'MAP', tmdb: 'abc' })).status, 400)
     assert.equal((await rule({ slug: 'New-Film', action: 'MAP' })).status, 400)
     assert.equal((await rule({ slug: 'New-Film', action: 'MAP', tmdb: '77' })).status, 200)
@@ -363,9 +374,9 @@ test('pairing: a computer only gets in after approval on the admin page, and the
   const use = async (key) => (await fetch(B + '/api/script', { headers: { Authorization: 'Bearer ' + key } })).status
   try {
     await wait(3618)
-    const login = await post(B + '/admin/api/login', { password: 'pw' })
+    const login = await post(B + '/manage/api/login', { password: 'pw' })
     const H = { Cookie: login.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' }
-    const admin = (method, body) => fetch(B + '/admin/api/pairing', { method, headers: H, body: body && JSON.stringify(body) })
+    const admin = (method, body) => fetch(B + '/manage/api/pairing', { method, headers: H, body: body && JSON.stringify(body) })
     assert.equal((await post(B + '/api/pair', { id: 'x' })).status, 400)
     assert.equal((await ask('theatre', 'BOOTH')).status, 202)
     assert.equal((await ask('stranger', 'BOOTH')).status, 202)
@@ -375,7 +386,7 @@ test('pairing: a computer only gets in after approval on the admin page, and the
     assert.equal(p.pending.length, 2)
     const mine = p.pending.find((x) => x.id === hash('theatre'))
     assert.equal(mine.code, (hash('theatre').slice(0, 4) + '-' + hash('theatre').slice(4, 8)).toUpperCase())
-    assert.equal((await post(B + '/admin/api/pairing', { approve: mine.id })).status, 401, 'admin login needed')
+    assert.equal((await post(B + '/manage/api/pairing', { approve: mine.id })).status, 401, 'admin login needed')
     assert.equal((await admin('POST', { approve: mine.id })).status, 200)
     assert.equal(await use('theatre'), 200)
     assert.equal(await use('stranger'), 401)

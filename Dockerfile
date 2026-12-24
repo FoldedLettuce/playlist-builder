@@ -7,7 +7,6 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --chown=node:node server.js ROADMAP.md ./
 COPY --chown=node:node public ./public
-COPY --chown=node:node admin ./admin
 COPY --chown=node:node data ./data
 
 # permanent plan history lives here, mount a volume on it

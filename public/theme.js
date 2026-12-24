@@ -12,10 +12,10 @@
       btn = document.createElement('button')
       btn.id = 'themeBtn'
       btn.type = 'button'
-      btn.className = 'btn btn-sm btn-secondary theme-float'
+      btn.className = 'btn btn-sm btn-secondary'
       document.body.appendChild(btn)
     }
-    const label = () => { btn.textContent = theme === 'dark' ? '☀ Light' : '☾ Dark' }
+    const label = () => { btn.textContent = theme === 'dark' ? 'Light' : 'Dark' }
     label()
     btn.addEventListener('click', () => {
       theme = theme === 'dark' ? 'light' : 'dark'

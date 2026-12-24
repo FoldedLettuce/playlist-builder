@@ -7,7 +7,7 @@
  * - GET/PUT /data/draft  the plan being worked on, shared between computers
  * - GET/POST /api/script  for the trailer script: GET = trailers in live playlists, out of date playlists and the slug rules.
  *                    POST = its upload (playlist data and the trailer lists). One path, so the proxy needs one rule
- * - <adminPath>      hidden admin page (own password) to browse saved plans, export, and read the roadmap
+ * - /manage/api/*    what the admin pages of the site use (own password): saved plans, trailer lists, rules, pairing, roadmap
  *
  * Everything you need to edit is in the CONFIG block below.
  */
@@ -39,7 +39,8 @@ const CONFIG = {
   // Permanent history. Back this file up. It lives in ./db by default, so mount that folder as a volume in Docker.
   dbFile: process.env.DB_FILE || path.join(__dirname, 'db', 'history.db'),
 
-  // Hidden admin page. Pick an obscure path and a long password. No password = admin page is switched off.
+  // Password for the admin pages (the Log in button on the site). No password = no button and no admin routes at all.
+  // adminPath is the old address of the admin page, it only forwards to the site now.
   adminPath: process.env.ADMIN_PATH || '/admin',
   adminPassword: process.env.ADMIN_PASSWORD || '',
   adminSessionHours: 12,
@@ -344,7 +345,7 @@ app.get('/data/recent', (req, res) => {
     res.json({
       today,
       playlists,
-      plans: plans.map((p) => ({ id: p.id, label: p.label, start: p.playlists.map((x) => x.start).sort()[0], end: p.playlists.map((x) => x.end).sort().slice(-1)[0] })),
+      plans: plans.map((p) => ({ id: p.id, label: p.label, closed: p.closed, shows: p.schedule, start: p.playlists.map((x) => x.start).sort()[0], end: p.playlists.map((x) => x.end).sort().slice(-1)[0] })),
     })
   } catch (e) {
     console.error(e)
@@ -468,7 +469,7 @@ app.get(SCRIPT_PATHS, scriptOnly, async (req, res) => {
 app.use('/api', scriptOnly, (req, res) => res.status(404).json({ error: 'not found' }))
 
 /* ------------------------------------------------------------- admin page */
-const ADMIN = CONFIG.adminPath.replace(/\/+$/, '') || '/admin'
+const ADMIN = '/manage' // the pages call this by name, so it is fixed. It is not under /api/, so a proxy keeps it private
 const adminOn = !!CONFIG.adminPassword
 
 function sign(v) {
@@ -492,7 +493,10 @@ function tooMany(ip) {
   const now = Date.now()
   const list = (fails.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000)
   fails.set(ip, list)
-  return list.length >= 5
+  // the address can be made up by whoever is asking, so all wrong tries together have a limit too
+  let all = 0
+  for (const l of fails.values()) all += l.filter((t) => now - t < 15 * 60 * 1000).length
+  return list.length >= 5 || all >= 30
 }
 function requireAdmin(req, res, next) {
   if (validToken(cookieOf(req, 'pb_admin'))) return next()
@@ -501,15 +505,8 @@ function requireAdmin(req, res, next) {
 
 if (adminOn) {
   const noindex = (res) => res.set({ 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' })
-  const adminHtml = fs.readFileSync(path.join(__dirname, 'admin', 'admin.html'), 'utf8').replace(/\{\{BASE\}\}/g, ADMIN)
-  app.get(ADMIN, (req, res) => {
-    noindex(res)
-    res.type('html').send(adminHtml)
-  })
-  app.get(ADMIN + '/admin.js', (req, res) => {
-    noindex(res)
-    res.sendFile(path.join(__dirname, 'admin', 'admin.js'))
-  })
+  const oldPath = '/' + CONFIG.adminPath.replace(/^\/+|\/+$/g, '')
+  if (oldPath !== '/' && oldPath !== ADMIN) app.get(oldPath, (req, res) => res.redirect('/#trailers'))
   app.post(ADMIN + '/api/login', express.json({ limit: '10kb' }), (req, res) => {
     noindex(res)
     if (tooMany(req.ip)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes.' })
@@ -605,8 +602,9 @@ if (adminOn) {
     res.type('text/plain').send(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '')
   })
 } else {
-  console.log('Admin page is OFF (set adminPassword in CONFIG to turn it on).')
+  app.use(ADMIN, (req, res) => res.status(404).json({ error: 'off' }))
+  console.log('Admin login is OFF (set adminPassword in CONFIG to turn it on).')
 }
 
 app.use(express.static(path.join(__dirname, 'public')))
-app.listen(CONFIG.port, () => console.log(`Playlist Builder on http://localhost:${CONFIG.port}  (data: ${CONFIG.dataSource}${adminOn ? ', admin at ' + ADMIN : ''})`))
+app.listen(CONFIG.port, () => console.log(`Playlist Builder on http://localhost:${CONFIG.port}  (data: ${CONFIG.dataSource}${adminOn ? ', admin login on' : ''})`))

@@ -88,7 +88,6 @@ PLAYLIST_APP_DEFAULT = "https://playlist-builder.foldedlettuce.xyz"      # used 
 # The app also gets everything the script knows (playlist data, the trailer lists) and holds the Slug Rules.
 # Once that works the sheet only gets what the Printout is made of. True = keep filling every tab of the sheet as well.
 SHEET_ALL_TABS = False
-SITE_GRACE_HOURS = 24              # app down for longer than this = go back to filling every tab until it is up again
 
 # --- The Playlist Data tab (the one tab the playlist builder app reads, rebuilt every run) ---
 PLAYLIST_DATA_ENABLED = True
@@ -2047,7 +2046,7 @@ def build_plan(S, rules, inst_by_host):
         if not film_of(p)["ok"]:
             h = hint_for(name, p["slug"])
             if film_of(p).get("src") == "implausible":
-                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a MAP rule on the admin page, Trailers" % (
+                h += "  <- TMDB matched a %s release, looks like the wrong film. Add a rule on the admin page, Rules" % (
                     (film_of(p).get("release") or "")[:4])
             review.setdefault(p["slug"].upper(), (name, h))
 
@@ -2285,7 +2284,7 @@ def ask_to_pair(S, dry=False):
     except Exception as e:
         return "not connected to the playlist app, and it cannot be asked (%s). Is /api/* allowed through the proxy?" % e
     if status == "pending" and S.get("pair_told") != today().isoformat():
-        if main_post(S, "**Connect this PC to the playlist builder**\nOpen the admin page, Trailers. If the code there is `%s`, click approve. "
+        if main_post(S, "**Connect this PC to the playlist builder**\nOpen the admin page, Theatre PC. If the code there is `%s`, click approve. "
                         "If you see a different code, reject it, that is not this PC." % code):
             S["pair_told"] = today().isoformat()
     return "waiting to be approved on the playlist app's admin page (code %s)" % code
@@ -2355,14 +2354,11 @@ def site_upload(S, tabs, rules=None):
 
 
 def sheet_tabs(S, tabs):
-    """What the sheet still gets. With the app up to date that is only Currently Downloaded, because the Printout is made
-    from it. The other tabs get one line saying where their list went."""
-    ok = S.get("site_ok_at")
-    if SHEET_ALL_TABS or not ok or datetime.now() - datetime.fromisoformat(ok) > timedelta(hours=SITE_GRACE_HOURS):
+    """What the sheet still gets. Once the app took an upload that is only Currently Downloaded, because the Printout is made
+    from it. The other tabs are not sent anymore, not even empty, so they stay gone after somebody deletes them."""
+    if SHEET_ALL_TABS or not S.get("site_ok_at"):
         return tabs
-    return [t if t["name"] == "Currently Downloaded" else
-            {"name": t["name"], "mode": "replace", "headers": [], "rows": [["This list moved to the playlist builder website (admin page, Trailers)."]]}
-            for t in tabs]
+    return [t for t in tabs if t["name"] == "Currently Downloaded"]
 
 
 def protect_deletes(plan, in_use, err):
