@@ -42,6 +42,7 @@
     if (!s.totals) s.totals = {} // double-check results, by playlist + screen + exact content
     if (!s.keyText) s.keyText = {} // screen -> { at, text } copied from the GDC KDM page
     if (!s.keys) s.keys = {} // screen -> feature CPL (lower case) -> { at, keys: [{ id, from, to }] }, read from the film details on GDC
+    if (!s.booked) s.booked = {} // screen -> day -> shows on the GDC schedule, as it was pasted. Always compared with the plan as it is now
     if (!s.ticks) s.ticks = {} // jobs and clips checked off, group -> keys
     s.films.forEach((f) => (f.trailerCount = 0))
     return s
@@ -229,6 +230,7 @@
     const keep = state.reopened || state.week === d.start
     if (!keep) {
       state.ticks = {}
+      state.booked = {}
       // keys that ran out are no use anymore
       for (const n in state.keys) for (const c in state.keys[n]) if (!state.keys[n][c].keys.some((k) => k.to >= todayISO())) delete state.keys[n][c]
     }
@@ -427,7 +429,7 @@
     const here = page + '/' + arg
     const moved = painted !== here
     painted = here
-    if (moved) keyMsg = ''
+    if (moved) keyMsg = bookMsg = ''
     const isAdmin = !!ADMIN_PAGES[page]
     document.getElementById('banner').innerHTML =
       (meta && meta.source === 'sample' && !isAdmin && page !== 'login'
@@ -590,6 +592,8 @@
     const keys = featuresOn(plan, n).map((f) => keyRow(f, n))
     const shows = plan.schedule.filter((e) => e.screen === n)
     const entered = shows.filter((e) => ticked('sched#' + n, showKey(e))).length
+    const book = bookedOn(plan, n)
+    const right = shows.filter((e) => ticked('sched#' + n, showKey(e)) || entryState(book, e) === 'ok').length
     const badKeys = keys.filter((k) => k.level === 'error').length
     const jobs = [
       { id: 'ingest', group: 'Get ready', name: 'Ingest trailers', level: !left.length ? 'ok' : now ? '' : 'warn', done: !now, text: !left.length ? 'Nothing left' : `${left.length} left${now ? '' : ', none for this week'}` },
@@ -599,7 +603,7 @@
         return { id: pl.id, pl, group: 'Build playlists', name: pl.name, level: pl.draft ? 'warn' : !t ? '' : t.ok ? 'ok' : 'error', text: pl.draft ? 'Draft, waiting on SV ads' : rangeLabel(pl.start, pl.end) }
       }),
       ...plan.parties.map((pl) => partyJob(pl, n)),
-      { id: 'schedule', group: 'Put on the schedule', name: 'Schedule', level: shows.some((e) => !e.verify.ok) ? 'error' : entered === shows.length ? 'ok' : '', text: entered ? `${entered} of ${shows.length} entered` : `${shows.length} start time${shows.length === 1 ? '' : 's'}` },
+      { id: 'schedule', group: 'Put on the schedule', name: 'Schedule', level: shows.some((e) => !e.verify.ok) || (book && book.problems.length) ? 'error' : right === shows.length ? 'ok' : '', text: book && book.problems.length ? 'Something is wrong on GDC' : book && book.checked.length ? (book.waiting.length ? `Checked, waiting on ${daysText(book.waiting)}` : 'Every day checked') : entered ? `${entered} of ${shows.length} entered` : `${shows.length} start time${shows.length === 1 ? '' : 's'}` },
     ]
     jobs.forEach((j) => (j.done = j.done || j.level === 'ok'))
     // nothing plays here this week, the backups still go on
@@ -745,22 +749,61 @@
       ${rows.map((r, i) => line(i + 1, r.key, (r.put || r.out).item.label.replace(/^Trailer \d+: /, ''), `<div>${r.out ? `<div class="sm text-danger">Take out</div>${cplText(r.out.item)}` : ''}</div>${r.put ? put(r) : '<div></div>'}`)).join('')}</div>`
   }
 
+  /* ---- what is on the GDC schedule, from the pasted list view */
+  const bookedOn = (plan, n) => (Object.keys(state.booked[n] || {}).length ? PB.checkSchedule(plan, n, state.booked[n]) : null)
+  function entryState(book, e) {
+    const x = book && book.entries.get(e)
+    return !x ? '' : x.bad.length ? 'error' : x.waiting.length ? '' : 'ok'
+  }
+  // 'Sat 12/26 to Wed 12/30, Fri 1/1'. A day without shows does not break a stretch when plan days are given.
+  function daysText(days) {
+    const out = []
+    for (const d of days) {
+      const last = out[out.length - 1]
+      if (last && U.addDays(last[1], 1) === d) last[1] = d
+      else out.push([d, d])
+    }
+    return out.map(([a, b]) => (a === b ? dayLabel(a) : `${dayLabel(a)} to ${dayLabel(b)}`)).join(', ')
+  }
+  function bookedHtml(book) {
+    if (!book) return ''
+    const li = (list) => `<ul class="mb-0 pl-4">${list.map((x) => `<li>${esc(x.text)} <span class="soft">(${daysText(x.days)})</span></li>`).join('')}</ul>`
+    return `${book.problems.length ? `<div class="alert alert-danger py-2"><b>Fix on GDC, then paste it again</b>${li(book.problems)}</div>` : ''}${book.notes.length ? `<div class="alert alert-warning py-2"><b>Look at this</b>${li(book.notes)}</div>` : ''}
+      ${book.checked.length ? `<p class="${book.problems.length ? 'soft' : 'text-success'} mb-2">${book.problems.length ? 'Read' : 'Verified'} ${daysText(book.checked)}.${book.waiting.length ? ` <span class="text-warning">Waiting on ${daysText(book.waiting)}.</span>` : ' That is the whole run.'}</p>` : ''}`
+  }
+  function schedulePaste(n, text) {
+    const days = PB.readSchedule(text)
+    bookMsg = ''
+    const all = Object.keys(days).sort()
+    const sum = (screen, got) => PB.checkSchedule(lastPlan, screen, got)
+    if (!all.length || !all.some((d) => days[d].length)) bookMsg = '<span class="text-danger">No schedule found in that text. On GDC pick list, then highlight from a date down to the last show.</span>'
+    else if (!sum(n, days).checked.length) bookMsg = `<span class="text-danger">That is ${daysText([all[0]])}${all.length > 1 ? ` to ${dayLabel(all[all.length - 1])}` : ''}, and this plan has no days in there.</span>`
+    else if (sum(n, days).problems.length && !sum(3 - n, days).problems.length && lastPlan.schedule.some((e) => e.screen === 3 - n)) bookMsg = `<span class="text-danger">That is the schedule of ${scr(3 - n)}, not ${scr(n)}.</span>`
+    if (bookMsg) return paint()
+    // a new paste replaces the days it covers, the other month stays
+    state.booked[n] = Object.assign({}, state.booked[n], days)
+    keepQuiet()
+  }
   function scheduleJob(plan, n, nextBtn) {
+    const book = bookedOn(plan, n)
     const list = plan.schedule.filter((e) => e.screen === n)
-    const cur = list.findIndex((e) => !ticked('sched#' + n, showKey(e)))
+    const isDone = (e) => ticked('sched#' + n, showKey(e)) || entryState(book, e) === 'ok'
+    const cur = list.findIndex((e) => !isDone(e))
     const saved = savedState(plan)
     const rows = list
       .map((e, i) => {
-        const on = ticked('sched#' + n, showKey(e))
-        return `<div class="ln sched ${on ? 'done' : i === cur ? 'cur' : ''}">${tick('sched#' + n, showKey(e), `${e.pl.name} at ${e.startClock}`)}<div><span class="lab">Playlist</span>${copyable(e.pl.name)}</div><div><span class="lab">Start date</span><span class="nowrap">${DOW[U.dow(e.startDate)]} ${copyable(mdy(e.startDate))}</span></div><div class="time"><span class="lab">Start time</span>${copyable(e.startClock)}</div>
-        <div><span class="lab">Repeat More</span>${e.extraDays ? `Every day, ${copyable(String(e.extraDays))} more<div class="soft sm">through ${dayLabel(e.endDate)}</div>` : 'No repeat'}</div><div class="sm soft"><span class="lab">For the</span>${U.fmt12(e.showtimeSec)} show, out ${U.fmt12(e.endSec)}${e.pl.draft ? '<div class="text-warning">Draft, waiting on SV ads</div>' : e.verify.ok ? '' : `<div class="text-danger">${esc(e.verify.msg)}</div>`}</div></div>`
+        const st = entryState(book, e)
+        const part = book && !st && book.entries.get(e)
+        return `<div class="ln sched ${st === 'error' ? 'gone' : isDone(e) ? 'done' : i === cur ? 'cur' : ''}">${st ? mark(st) : tick('sched#' + n, showKey(e), `${e.pl.name} at ${e.startClock}`)}<div><span class="lab">Playlist</span>${copyable(e.pl.name)}</div><div><span class="lab">Start date</span><span class="nowrap">${DOW[U.dow(e.startDate)]} ${copyable(mdy(e.startDate))}</span></div><div class="time"><span class="lab">Start time</span>${copyable(e.startClock)}</div>
+        <div><span class="lab">Repeat More</span>${e.extraDays ? `Every day, ${copyable(String(e.extraDays))} more<div class="soft sm">through ${dayLabel(e.endDate)}</div>` : 'No repeat'}</div><div class="sm soft"><span class="lab">For the</span>${U.fmt12(e.showtimeSec)} show, out ${U.fmt12(e.endSec)}${e.pl.draft ? '<div class="text-warning">Draft, waiting on SV ads</div>' : e.verify.ok ? '' : `<div class="text-danger">${esc(e.verify.msg)}</div>`}${part && part.waiting.length && book.checked.length ? `<div class="text-warning">Not checked: ${daysText(part.waiting)}</div>` : ''}</div></div>`
       })
       .join('')
     return `<div class="head"><h1>Enter ${list.length} start time${list.length > 1 ? 's' : ''}</h1><div class="acts"><button type="button" class="btn btn-outline-secondary" data-act="print">Print booth sheet</button>${gdc(n)}</div></div>
       <p class="soft">In GDC: Playback, Schedule, New. Use Repeat More with Everyday, and type the seconds exactly. Click anything to copy it.</p>
+      ${bookedHtml(book)}
       <div class="lines"><div class="ln sched hd"><span></span><span>Playlist</span><span>Start date</span><span>Start time</span><span>Repeat More</span><span>For the</span></div>${rows}</div>
       ${calcCard()}
-      ${foot(`<span>${mark(saved.level)}</span><span>${saved.text}</span>${saved.level === 'ok' ? '' : '<a href="#plan">Save it on Plan</a>'}${nextBtn()}`)}`
+      ${foot(`<input type="text" class="form-control" id="booked" data-scr="${n}" autocomplete="off" aria-label="Paste the GDC schedule" placeholder="Paste the GDC schedule to check it" title="On GDC pick list, highlight from the first date down to the last show, copy, and press Ctrl+V anywhere on this page. When the run goes into the next month, paste that month after it."><span role="status">${bookMsg || `${mark(saved.level)} ${saved.text}${saved.level === 'ok' ? '' : ' <a href="#plan">Save it on Plan</a>'}`}</span>${nextBtn()}`)}`
   }
 
   /* ---- timeline: one row per screen. The darker start of a show is the preshow, the gap shows the turnaround */
@@ -1473,8 +1516,8 @@
   })
   document.getElementById('undoBtn').addEventListener('click', () => {
     if (!undoStack.length) return
-    const { ticks, totals, keyText, keys } = state
-    state = Object.assign(JSON.parse(undoStack.pop()), { ticks, totals, keyText, keys })
+    const { ticks, totals, keyText, keys, booked } = state
+    state = Object.assign(JSON.parse(undoStack.pop()), { ticks, totals, keyText, keys, booked })
     lastJson = ''
     render()
   })
@@ -1542,6 +1585,7 @@
   }
   // Keys pasted from GDC. Each film in the text replaces what was known about that film on this screen, the others stay.
   let keyMsg = ''
+  let bookMsg = ''
   const cplNames = {} // lower case -> as GDC writes it
   let wrongScreen = null // keys that were pasted on the page of the other projector
   function keyPaste(n, text) {
@@ -1599,6 +1643,12 @@
       if (!text.trim()) return
       ev.preventDefault()
       return keyPaste(Number(keyBox.dataset.keybox), text)
+    }
+    const bookBox = document.getElementById('booked')
+    if (bookBox && (ev.target === bookBox || !/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName))) {
+      const text = (ev.clipboardData && ev.clipboardData.getData('text')) || ''
+      ev.preventDefault()
+      return text.trim() ? schedulePaste(Number(bookBox.dataset.scr), text) : undefined
     }
     if (!box || (ev.target !== box && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName))) return
     const text = (ev.clipboardData && ev.clipboardData.getData('text')) || ''

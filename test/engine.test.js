@@ -882,6 +882,48 @@ test('party playlists: two keys for one film are enough', () => {
   assert.equal(plan.parties[0].issues[1].key, '')
 })
 
+// copied out of the list view of the real GDC scheduler on 2026-12-24
+const day = (date, name, a, b, week) => `${date}\n${name}\n${a} - ${a.startsWith('15') ? '18:10' : '21:10'}\t\t${week} Doomsday\n${b} - 21:10\t\t${week} Doomsday`
+const BOOKED_REAL = [day('December 26, 2026', 'Saturday', '15:19', '18:19', 'SVW51'), day('December 27, 2026', 'Sunday', '15:19', '18:19', 'SVW51'), day('December 28, 2026', 'Monday', '15:20', '18:20', 'SVW52'), day('December 29, 2026', 'Tuesday', '15:20', '18:20', 'SVW52'), day('December 30, 2026', 'Wednesday', '15:20', '18:20', 'SVW52')].join('\n')
+const bookedPlan = () => {
+  const pl = (name, total) => ({ name, totalTC: total, totalWall: total })
+  const [a, b] = [pl('SVW51 Avengers: Doomsday', 10252), pl('SVW52 Avengers: Doomsday', 10210)]
+  const e = (p, startDate, endDate, startClock) => ({ pl: p, screen: 1, startDate, endDate, startClock })
+  return { playlists: [a, b], closed: ['2026-12-25', '2026-12-31'], schedule: [e(a, '2026-12-26', '2026-12-27', '15:19:32'), e(a, '2026-12-26', '2026-12-27', '18:19:32'), e(b, '2026-12-28', '2026-12-30', '15:20:14'), e(b, '2026-12-28', '2026-12-30', '18:20:14'), e(b, '2027-01-01', '2027-01-01', '15:20:14')] }
+}
+test('schedule check: the real GDC list, one month at a time', () => {
+  const plan = bookedPlan()
+  const got = PB.readSchedule(BOOKED_REAL)
+  assert.deepEqual(Object.keys(got), ['2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30'])
+  assert.deepEqual(got['2026-12-26'][0], { start: 15 * 3600 + 19 * 60, end: 18 * 3600 + 10 * 60, name: 'SVW51 Doomsday' })
+  for (const t of [BOOKED_REAL.replace(/\n/g, '\r\n'), BOOKED_REAL.replace(/[\n\t]+/g, ' ')]) assert.deepEqual(Object.values(PB.readSchedule(t)).map((x) => x.map((y) => y.start)), Object.values(got).map((x) => x.map((y) => y.start)))
+  const r = PB.checkSchedule(plan, 1, got)
+  assert.deepEqual([r.problems, r.notes], [[], []])
+  assert.deepEqual(r.waiting, ['2027-01-01'])
+  assert.deepEqual([...r.entries.values()].map((x) => x.waiting.length), [0, 0, 0, 0, 1])
+  const jan = PB.readSchedule('January 1, 2027\nFriday\n15:20 - 18:10\t\tSVW52 Doomsday')
+  assert.deepEqual(PB.checkSchedule(plan, 1, Object.assign({}, got, jan)).waiting, [])
+  assert.deepEqual(PB.readSchedule('nothing here'), {})
+})
+test('schedule check: every kind of mistake is named, with its days', () => {
+  const look = (f) => PB.checkSchedule(bookedPlan(), 1, PB.readSchedule(f(BOOKED_REAL)))
+  const only = (r) => r.problems.map((p) => `${p.text} ${p.days.map((d) => d.slice(8)).join()}`)
+  assert.deepEqual(only(look((t) => t.replace('18:19 - 21:10\t\tSVW51 Doomsday\n', ''))), ['Missing: SVW51 Avengers: Doomsday at 18:19:32 26'])
+  assert.deepEqual(only(look((t) => t.replace(/15:20/g, '15:30'))), ['Wrong time: SVW52 Avengers: Doomsday starts at 15:30, it should be 15:20:14 28,29,30'])
+  assert.deepEqual(only(look((t) => t.replace(/SVW52/g, 'SVW51'))), ['Wrong playlist: 15:20 plays SVW51 Doomsday, it should be SVW52 Avengers: Doomsday 28,29,30', 'Wrong playlist: 18:20 plays SVW51 Doomsday, it should be SVW52 Avengers: Doomsday 28,29,30'])
+  assert.deepEqual(only(look((t) => t + '\n21:30 - 23:00\t\tSVW52 Doomsday')), ['Should not be there: SVW52 Doomsday at 21:30 30'])
+  assert.deepEqual(only(look((t) => t + '\nDecember 31, 2026\nThursday\n15:20 - 18:10\t\tSVW52 Doomsday')), ['Closed that day, but SVW52 Doomsday is on at 15:20 31'])
+  // a day in the middle that has nothing on it is not in the list at all
+  assert.deepEqual(only(look((t) => t.replace(/December 29[^]*?(?=December 30)/, ''))), ['Missing: SVW52 Avengers: Doomsday at 15:20:14 29', 'Missing: SVW52 Avengers: Doomsday at 18:20:14 29'])
+  const near = look((t) => t.replace('15:19', '15:20'))
+  assert.deepEqual(near.problems, [])
+  assert.match(near.notes[0].text, /shows 15:20 and should show 15:19, so check the seconds \(15:19:32\)/)
+  assert.match(look((t) => t.replace('18:10', '18:02')).notes[0].text, /ends at 18:02 on GDC and at 18:10 here/)
+  assert.match(look((t) => t.replace('SVW51 Doomsday', 'SVW51 AVG')).notes[0].text, /make sure that is the one/)
+  // days before and after the plan are somebody else's
+  assert.deepEqual(only(look((t) => 'December 20, 2026\nSunday\n15:00 - 17:00\t\tSVW50 Old\n' + t)).length, 0)
+})
+
 test('a saved playlist is reported when the sheet moves on under it', () => {
   const plan = PB.summarize(PB.buildPlan(PB.loadData(onScreens({})), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-29', slots: ['S1'] }] }))
   const look = (rows, today) => PB.savedProblems(PB.loadData(rows), null, plan.playlists[0], plan.schedule, [], today || '2026-11-23')
