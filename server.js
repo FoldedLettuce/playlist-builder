@@ -213,10 +213,22 @@ async function getRows(force) {
   return cache.payload
 }
 
+// small enough to ask every minute, the page only loads the rest when mark or plan is different
+const whatIsNew = () => ({
+  mark: getSetting('script_mark') || '',
+  plan: (db.prepare('SELECT MAX(id) AS id FROM plans').get() || {}).id || 0,
+  rev: (db.prepare('SELECT rev FROM draft WHERE id = 1').get() || {}).rev || 0,
+  scriptSeen: getSetting('script_seen'),
+})
+app.get('/data/now', (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  res.json(whatIsNew())
+})
+
 app.get('/data/rows', async (req, res) => {
   try {
     const payload = await getRows(req.query.refresh === '1')
-    res.json(Object.assign({}, payload, { scriptSeen: getSetting('script_seen') }))
+    res.json(Object.assign({}, payload, whatIsNew()))
   } catch (e) {
     console.error(e)
     res.status(502).json({ error: 'Could not read the sheet. Check the server log.' }) // never leak internals

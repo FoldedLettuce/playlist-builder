@@ -159,6 +159,7 @@ test('/healthz answers without a login (for Docker and Uptime Kuma)', async () =
     assert.equal(r.status, 200)
     assert.equal(await r.text(), 'ok')
     assert.equal((await fetch('http://localhost:3606/data/rows')).status, 401, 'everything else still needs the login')
+    assert.equal((await fetch('http://localhost:3606/data/now')).status, 401)
   } finally {
     s.kill()
   }
@@ -286,12 +287,15 @@ test('the script checking in is remembered, and out of date playlists are listed
   try {
     await wait(3615)
     assert.equal((await (await fetch(B + '/data/rows')).json()).scriptSeen, null)
+    const now = async () => (await fetch(B + '/data/now')).json()
+    assert.deepEqual(await now(), { mark: '', plan: 0, rev: 0, scriptSeen: null })
     const p = makePayload()
     p.plan.playlists[0].items.find((i) => i.kind === 'trailer').cpl = 'Gone_TLR-1'
     await post(B + '/data/plans', p)
     const got = await (await fetch(B + '/api/in-use?today=2026-11-25', { headers: { Authorization: 'Bearer tok' } })).json()
     assert.ok(got.problems.some((x) => /Gone_TLR-1/.test(x.text) && x.playlist && x.planId === 1), JSON.stringify(got.problems))
     assert.ok((await (await fetch(B + '/data/rows')).json()).scriptSeen)
+    assert.equal((await now()).plan, 1, 'an open page sees that a week was saved')
   } finally {
     s.kill()
   }

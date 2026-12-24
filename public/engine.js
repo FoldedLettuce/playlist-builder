@@ -45,6 +45,7 @@
     defaultPreshowSec: 31, // only used if the sheet has no PRESHOW row
     defaultRatingCardSec: 6, // only used if the sheet has no RATING_CARD row
     toleranceSec: 0.5,
+    timeZone: 'America/Chicago', // the theatre, GDC shows key times in UTC
     screens: {
       1: { name: 'Cinema 1', ip: '10.0.0.187', kdm: 'B15262' }, // kdm = the GDC server serial keys are made for
       2: { name: 'Cinema 2', ip: '10.0.0.188', kdm: 'B15074' },
@@ -204,6 +205,15 @@
       flag('error', `${f.pl.name}: ${text}`)
     }
   }
+
+  /** Every single show of these schedule entries, first to last. from and to are theatre time, feature start to feature end. */
+  function showTimes(entries) {
+    return entries
+      .flatMap((e) => dateRange(e.startDate, e.endDate).map((day) => ({ day, showSec: e.showtimeSec, from: stamp(day, e.featureStartSec), to: stamp(day, Math.ceil(e.featureEndSec)) })))
+      .sort((a, b) => a.from.localeCompare(b.from))
+  }
+  /** The shows no key covers from start to end. Two keys that follow each other are fine as long as every show fits in one. */
+  const keyGaps = (keys, shows) => shows.filter((s) => !keys.some((k) => k.from <= s.from && k.to >= s.to))
 
   // Every clip has to be on the projector of each screen the playlist is built on (after any theatre swap).
   // Clips the script did not report on (typed in by hand, older data) are left alone.
@@ -662,14 +672,12 @@
     const totalTC = items.reduce((s, i) => s + i.runtime, 0)
     const pauses = items.reduce((s, i) => s + i.cues.reduce((x, c) => x + c.pause, 0), 0)
     // what would stop it from playing on a screen, from the first to the last show of the run
-    const shows = schedule.filter((e) => runs.includes(e.pl.film))
-    const from = shows.map((e) => stamp(e.startDate, e.featureStartSec)).sort()[0]
-    const to = shows.map((e) => stamp(e.endDate, Math.ceil(e.featureEndSec))).sort().slice(-1)[0]
-    const issues = {}
+    const shows = showTimes(schedule.filter((e) => runs.includes(e.pl.film)))
+    const issues = {} // screen -> { miss: clips that are not there, key: what is wrong with the key file }
     for (const n of [1, 2]) {
       const miss = items.filter((it) => ((c) => c && c.on && !c.on.includes(n))(ctx.clips.get(it.cpl)))
-      const key = shows.length ? keyIssue(ctx, cfg, feat.cpl, n, from, to) : ''
-      issues[n] = (miss.length ? [`Not on ${cfg.screens[n].name} yet: ${miss.map((it) => it.label).join(', ')}`] : []).concat(key ? [`${key}. Without it this playlist will not play here`] : [])
+      const key = shows.map((s) => keyIssue(ctx, cfg, feat.cpl, n, s.from, s.to)).find(Boolean)
+      issues[n] = { miss: miss.length ? `Not on ${cfg.screens[n].name} yet: ${miss.map((it) => it.label).join(', ')}` : '', key: key || '' }
     }
     return { party: true, id: `party|${feat.cpl}`, name: `PARTY ${film.title}`, title: film.title, film, start, end, items, warnings, issues, trailers: [], removed: [], screenList: [1, 2], draft: false, totalTC, totalWall: totalTC + pauses }
   }
@@ -1377,6 +1385,52 @@
     return { ok: !problems.length, problems, cuesSeen }
   }
 
+  // 'DD-MM-YYYY HH:MM:SS UTC' -> 'YYYY-MM-DD HH:MM' on the clock of the theatre
+  function fromUtc(x, timeZone) {
+    const m = /(\d{2})-(\d{2})-(\d{4})\s+(\d{2}):(\d{2})/.exec(x)
+    if (!m) return null
+    const at = new Date(Date.UTC(+m[3], m[2] - 1, +m[1], +m[4], +m[5]))
+    if (isNaN(at) || at.getUTCDate() !== +m[1]) return null
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(at).map((y) => [y.type, y.value]))
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`
+  }
+  /**
+   * Reads the details GDC shows for a film (CPL Title, KDM/LDM List with one or more keys), one film or several after each other.
+   * Only the part from KDM Annotation down works too. Dates there are day first and in UTC, these come back in theatre time.
+   * Returns [{ cpl, id, from, to }], one per key, and { cpl, none: true } for a film whose list has no key.
+   */
+  function readKeys(text, cfgIn) {
+    const zone = Object.assign({}, DEFAULT_CFG, cfgIn || {}).timeZone
+    const marks = [...String(text).matchAll(/(CPL UUID|CPL Title|Duration|Certificate Validity|Encrypted|KDM\/LDM List|KDM UUID|KDM Annotation|Stated Validity)\s*:/g)]
+    const out = []
+    let film = null // { cpl, keys }
+    let id = ''
+    let note = ''
+    const done = () => {
+      if (film && film.cpl && film.list && !film.keys) out.push({ cpl: film.cpl, none: true })
+      film = null
+    }
+    marks.forEach((m, i) => {
+      const value = text.slice(m.index + m[0].length, i + 1 < marks.length ? marks[i + 1].index : undefined).trim().split(/[\r\n]/)[0].trim()
+      if (m[1] === 'CPL UUID' || (m[1] === 'CPL Title' && film && film.cpl)) done()
+      if (m[1] === 'CPL UUID' || m[1] === 'CPL Title') film = film || { cpl: '', keys: 0, list: false }
+      if (m[1] === 'CPL Title') film.cpl = value
+      if (m[1] === 'KDM/LDM List' && film) film.list = true
+      if (m[1] === 'KDM UUID') [id, note] = [value, '']
+      if (m[1] === 'KDM Annotation') note = value
+      if (m[1] !== 'Stated Validity') return
+      const [a, b] = value.split(/\s+-\s+/)
+      const from = fromUtc(a || '', zone)
+      const to = fromUtc(b || '', zone)
+      const cpl = (film && film.cpl) || note
+      if (film) film.keys++
+      if (cpl && from && to) out.push({ cpl, id, from, to })
+      id = note = ''
+    })
+    done()
+    return out
+  }
+
   /** Looks a CPL up in text copied from the GDC KDM page. from and to are null when no dates could be read next to it. */
   function keyInPaste(text, cpl, known) {
     const hits = namesIn(text, (known || []).concat(cpl))
@@ -1493,7 +1547,7 @@
 
   return {
     RATINGS, DEFAULT_CFG, DEFAULT_SLOTS, EXTRA_SPOTS,
-    diffPlaylists, checkTotal, checkPaste, readGdc, keyInPaste, savedProblems,
+    diffPlaylists, checkTotal, checkPaste, readGdc, readKeys, showTimes, keyGaps, keyInPaste, savedProblems,
     loadData, buildPlan, summarize, findAd, pickTrailers, eligibleTrailers,
     defaultFilmSlots, defaultDates, endForStart, pausesFor, manualTimes,
     util: { nextFriday, parseDate, addDays, mondayOf, dow, dateRange, svWeek, parseDur, parseHM, fmtHMS, fmtTC, fmtClock, fmt12, fmtMin, fmtShortDate, normTitle, normRating, rank, daysBetween },
