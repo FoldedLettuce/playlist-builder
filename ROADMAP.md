@@ -11,7 +11,7 @@
 
 - Pick and swap trailers on a playlist, held-over films default to the earlier run's trailers, cross promo, Thursday end default, manual playlist calculator, 30 minute preshow target
 - Take out or add any clip on a playlist, deletes stay deleted, automatic cuts when the turnaround is short
-- Closed days, ready light, double-check (length or paste), installed key check, what changed view, week timeline, drag to reorder, undo
+- Closed days, ready light, double-check (type the length, or paste the playlist to check clips, order, lengths and cues), installed key check, what changed view, week timeline, drag to reorder, undo
 - Shared draft, replacing a saved plan, out of date alerts, sheet age, per projector content check, ingest list with the GDC folder filter
 - ShowKeeper: Tonight, Plan, and one page per projector with its jobs from top to bottom. Admin pages after a login
 - The sheet only needs Printout and (hidden) Currently Downloaded
@@ -24,7 +24,7 @@
 
 ## Check in real life
 - First Dropbox special ad download on the theatre PC (test one by hand with `python trailer_automation.py --get-ad "<dropbox link>"`)
-- The playlist and KDM paste boxes and the GDC folder filter against the real GDC pages
+- The KDM paste box and the GDC folder filter against the real GDC pages
 
 ## Decided against
 - Moving the download and delete decisions out of the Python script. They work, they are tested, and the app only needs to show them

@@ -670,6 +670,100 @@ test('paste check: finds missing, extra and misplaced clips and missing cues', (
   assert.ok(PB.checkPaste(pl, known.slice().sort().join('\n'), known).ok === false, 'the content list alone is not a playlist')
 })
 
+// copied out of the real GDC playlist editor on 2026-12-24
+const GDC_REAL = `[00:00:00 - 00:01:00]
+1
+Black MOS 1min
+Cue:00:00:00[000] Show Start - Scope
+[00:01:00 - 00:14:12]
+2
+Fb-SV early-PG13 20261221
+[00:14:12 - 00:15:13]
+3
+KO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV
+Cue:00:14:12[008] Coke
+[00:15:13 - 00:16:13]
+4
+TRL.GMC.1126.478_chvyhol60_scope
+Cue:00:15:13[006] Trailers
+[00:16:13 - 00:17:51]
+5
+JumanjiOpenWorld_TLR-6_S_EN-XX_US_51_2K_SPE_20261210_INS_SMPTE_OV
+[00:17:51 - 00:19:51]
+6
+MAR.GEI.1126.533_geico26hol_scope
+[00:19:51 - 00:20:23]
+7
+DeSimone_PreShow_2024_scope_dcp
+Cue:00:19:51[012] Feature
+[00:20:23 - 00:20:28]
+8
+PG-13_RTG_S_EN-XX_2K_20251001
+[00:20:28 - 02:50:05]
+9
+4KCC
+AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV
+Cue:02:37:34[013] Credits
+[02:50:05 - 02:50:47]
+10
+4KCC
+AvengersDooms_PRO-Tag-2D_S_EN-EN-CCAP_US_51-HI-VI_4K_MRV_20261220_PXL_SMPTE_OV
+[02:50:47 - 02:50:52]
+11
+Black MOS 5sec
+Cue:02:50:47[019] Show End`
+const doomsday = () => {
+  const it = (label, cpl, runtime, cues, kind) => ({ label, cpl, runtime, kind: kind || 'x', cues: (cues || []).map(([l, at]) => ({ label: l, at: at || 0 })) })
+  return {
+    items: [
+      it('Black MOS 1min', 'Black MOS 1min', 60, [['Show Start - Scope']]),
+      it('SV ad (early)', 'Fb-SV early-PG13 20261221', 792.33),
+      it('Coke Flight 12 ad', 'KO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV', 60.9, [['Coke']]),
+      it('Chevy ad', 'TRL.GMC.1126.478_chvyhol60_scope', 60, [['Trailers']]),
+      it('Trailer 1: Jumanji: Open World', 'JumanjiOpenWorld_TLR-6_S_EN-XX_US_51_2K_SPE_20261210_INS_SMPTE_OV', 98.2),
+      it('Marquee ad (last trailer)', 'MAR.GEI.1126.533_geico26hol_scope', 120),
+      it('DeSimone PreShow', 'DeSimone_PreShow_2024_scope_dcp', 31.6, [['Feature']]),
+      it('Rating card PG-13', 'PG-13_RTG_S_EN-XX_2K_20251001', 5),
+      it('Avengers: Doomsday', 'AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV', 8977, [['Credits', 8226]]),
+      it('Added clip', 'Post Credits', 42, [], 'extra'),
+      it('Black MOS 5sec', 'Black MOS 5sec', 5, [['Show End']]),
+    ],
+  }
+}
+test('paste check: the real GDC text matches, a made up name for an added clip is fine', () => {
+  const r = PB.checkPaste(doomsday(), GDC_REAL, [])
+  assert.deepEqual(r.problems, [])
+  assert.ok(r.ok && r.timed)
+  assert.equal(r.clips, 11)
+  assert.equal(r.cues, 6)
+  assert.equal(r.total, U.parseDur('2:50:52'))
+  assert.deepEqual(r.notes, ['"Post Credits" is AvengersDooms_PRO-Tag-2D_S_EN-EN-CCAP_US_51-HI-VI_4K_MRV_20261220_PXL_SMPTE_OV on GDC'])
+  // Windows line ends, everything on one line, and names cut off with dots read the same
+  for (const t of [GDC_REAL.replace(/\n/g, '\r\n'), GDC_REAL.replace(/\n/g, ' '), GDC_REAL.replace('_20261129_PXL_SMPTE_OV', '\u2026').replace('_20261210_INS_SMPTE_OV', '...')]) {
+    assert.deepEqual(PB.checkPaste(doomsday(), t, []).problems, [])
+  }
+  assert.ok(PB.checkPaste(doomsday(), GDC_REAL.replace('-GEN_', '-GPG_'), []).ok)
+})
+test('paste check: every kind of mistake in the real GDC text is named', () => {
+  const look = (f) => PB.checkPaste(doomsday(), f(GDC_REAL), [])
+  const cut = (n) => (t) => t.split(/(?=\[\d\d:\d\d:\d\d - )/).filter((_, i) => i !== n).join('')
+  assert.deepEqual(look(cut(4)).problems, ['Missing: Jumanji: Open World'])
+  assert.deepEqual(look(cut(4)).rows, { 4: 'Missing' })
+  assert.deepEqual(look(cut(9)).problems, ['Missing: Post Credits'])
+  assert.deepEqual(look((t) => t.replace('Cue:00:14:12[008] Coke\n', '')).problems, ['Cue missing: Coke on Coke Flight 12 ad'])
+  assert.deepEqual(look((t) => t.replace('Show Start - Scope', 'Show Start - Flat')).problems, ['Cue missing: Show Start - Scope on Black MOS 1min', 'Cue that should not be there: Show Start - Flat on number 1'])
+  assert.deepEqual(look((t) => t.replace('Cue:02:37:34[013]', 'Cue:02:27:34[013]')).problems, ['Cue at the wrong time: Credits is at 2:27:35, it should be at 2:37:34'])
+  assert.deepEqual(look((t) => t.replace('Cue:00:15:13[006] Trailers\n', '').replace('_INS_SMPTE_OV\n', '_INS_SMPTE_OV\nCue:00:16:13[006] Trailers\n')).problems, ['Cue on the wrong clip: Trailers is on number 5, it should be on Chevy ad'])
+  assert.deepEqual(look((t) => t.replace('early-PG13 20261221', 'early-PG13 20261214')).problems, ['Wrong clip: number 2 is Fb-SV early-PG13 20261214, it should be SV ad (early)'])
+  assert.deepEqual(look((t) => t.replace('[02:50:47 - 02:50:52]\n11', '[02:50:47 - 02:52:47]\n11\nMAR.OLD\n[02:52:47 - 02:52:52]\n12').replace('Cue:02:50:47', 'Cue:02:52:47')).problems, ['Should not be there: number 11, MAR.OLD'])
+  assert.deepEqual(look((t) => t.replace('[02:50:47 - 02:50:52]', '[02:50:47 - 02:51:12]')).problems, ['Wrong length: Black MOS 5sec runs 0:25 on GDC and 0:05 here'])
+  const parts = GDC_REAL.split(/(?=\[\d\d:\d\d:\d\d - )/)
+  ;[parts[4], parts[5]] = [parts[5], parts[4]]
+  assert.match(look(() => parts.join('\n')).problems.join(), /^Wrong spot: .* it should be number \d$/)
+  assert.match(look(cut(0)).problems[0], /the top was not copied/)
+  assert.ok(look(() => '[00:00:00 - 00:01:00]\n1\nBlack MOS 1min\n[00:01:00 - 02:00:00]\n2\nOther').unreadable)
+})
+
 test('either Coke spot of the flight passes the paste check', () => {
   const rows = synth().map((x) => (x.role === 'COKE' ? Object.assign({}, x, { cpl_name: `KO60-FLT12-GEN_ADV_${x.format[0]}_X` }) : x))
   const pl = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] }).playlists[0]

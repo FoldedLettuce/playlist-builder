@@ -570,19 +570,21 @@
     const out = pasteOut[id]
     return `<div class="head"><h1>${esc(pl.name)} ${copyBtn(pl.name, 'Copy name')}</h1><div class="acts">${seg}<a class="btn btn-outline-secondary" href="${esc(go('edit', pl.id))}">Edit</a>${gdc(n)}</div></div>
       ${stale.map((x) => `<div class="text-danger">Saved version: ${esc(x.text)}</div>`).join('')}${warns.map((w) => `<div class="${w.level === 'error' ? 'text-danger' : 'text-warning'}">${esc(w.text)}</div>`).join('')}
-      ${view === 'changes' ? changesHtml(pl, id, list, base, diff) : fullList(pl, id, t)}
-      <details class="mt-3 mb-3 dc" data-id="paste"><summary>Paste the playlist from GDC to check the order too</summary><div class="d-flex mt-2"><textarea class="form-control mr-2" rows="1" data-x="paste" aria-label="Playlist from GDC" placeholder="Copy the playlist on GDC's Edit page"></textarea><button type="button" class="btn btn-outline-secondary" data-act="pastecheck" data-pl="${esc(pl.id)}" data-scr="${n}">Check</button></div></details>
-      ${foot(`<label class="mb-0" for="total">GDC total should be <b class="big">${U.fmtHMS(pl.totalTC)}</b></label><span class="soft shows">It shows</span><input type="text" class="form-control" id="total" data-total data-pl="${esc(pl.id)}" data-scr="${n}" autocomplete="off" inputmode="numeric" aria-label="Total length GDC shows" value="${esc((t && t.val) || '')}">
-        <span id="totalMsg" role="status" class="${t ? (t.ok ? 'text-success' : 'text-danger') : ''}">${t ? esc(t.text) : ''}${out ? ` <span class="soft sm">${out}</span>` : ''}</span>${nextBtn(t && !t.ok ? 'btn-outline-secondary' : '', t && !t.ok ? 'Skip for now' : '')}`)}`
+      ${foundHtml(t)}${view === 'changes' ? changesHtml(pl, id, list, base, diff) : fullList(pl, id, t)}
+      ${foot(`<label class="mb-0" for="total">GDC total should be <b class="big">${U.fmtHMS(pl.totalTC)}</b></label><input type="text" class="form-control" id="total" data-total data-pl="${esc(pl.id)}" data-scr="${n}" autocomplete="off" placeholder="Paste the playlist, or type its total" title="In the GDC playlist editor highlight the whole playlist, times included, copy it, and press Ctrl+V anywhere on this page" value="${esc((t && t.val) || '')}">
+        <span id="totalMsg" role="status" class="${out ? '' : t ? (t.ok ? 'text-success' : 'text-danger') : ''}">${out || (t ? esc(t.problems ? (t.problems.length === 1 ? '1 thing to fix' : t.problems.length + ' things to fix') : t.text) : '')}</span>${nextBtn(t && !t.ok ? 'btn-outline-secondary' : '', t && !t.ok ? 'Skip for now' : '')}`)}`
   }
+  // what a pasted playlist turned up, above the list
+  const foundHtml = (t) =>
+    t && t.problems ? `<div class="alert alert-danger py-2 mt-2"><b>Fix on GDC, then paste it again</b><ul class="mb-0 pl-4">${t.problems.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : t && t.notes && t.notes.length ? `<div class="soft sm mb-2">${t.notes.map(esc).join('. ')}</div>` : ''
   function fullList(pl, id, t) {
     const keys = clipKeys(pl)
     const done = keys.map((k) => ticked(id, k) || !!(t && t.ok))
     const cur = done.indexOf(false)
     return `<div class="lines">${pl.items
       .map((it, i) => {
-        const gone = t && !t.ok && t.off < 0 && Math.abs(it.runtime + t.off) <= 2
-        return `<div class="ln clip ${gone ? 'gone' : done[i] ? 'done' : i === cur ? 'cur' : ''}">${gone ? mark('error') : t && t.ok ? mark('ok') : tick(id, keys[i], it.label)}<div class="n">${clipName(it)}</div><div class="c">${cplText(it)}</div><div class="q">${gone ? '<b>Probably missing</b>' : cueTags(it)}</div><div class="len">${U.fmtHMS(it.runtime).replace(/^0:0?/, '')}</div></div>`
+        const gone = t && !t.ok ? (t.rows ? t.rows[i] : t.off < 0 && Math.abs(it.runtime + t.off) <= 2 && 'Probably missing') : ''
+        return `<div class="ln clip ${gone ? 'gone' : done[i] ? 'done' : i === cur ? 'cur' : ''}">${gone ? mark('error') : t && t.ok ? mark('ok') : tick(id, keys[i], it.label)}<div class="n">${clipName(it)}</div><div class="c">${cplText(it)}</div><div class="q">${gone ? `<b>${esc(gone)}</b>` : cueTags(it)}</div><div class="len">${U.fmtHMS(it.runtime).replace(/^0:0?/, '')}</div></div>`
       })
       .join('')}</div>`
   }
@@ -1207,8 +1209,7 @@
     if (act === 'closeday') {
       const d = el.dataset.day
       state.closed = (state.closed.includes(d) ? state.closed.filter((x) => x !== d) : state.closed.concat(d)).sort()
-    } else if (act === 'pastecheck') return pasteCheck(el)
-    else if (act === 'pastekeys') {
+    } else if (act === 'pastekeys') {
       const text = el.closest('[data-keybox]').querySelector('[data-x=keys]').value.trim()
       if (!text) return
       state.keyText[el.dataset.scr] = { at: new Date().toISOString(), text: text.slice(0, 40000) }
@@ -1354,9 +1355,10 @@
     const val = el.value.trim()
     const whole = /^\d{1,2}:\d\d:\d\d$/.test(val)
     const old = doubleChecked(pl, el.dataset.scr)
-    if (old && old.val === val) return
+    if (old && (old.val || '') === val) return
     if (!whole) {
-      if (!val && old) {
+      if (!val && old && old.val) {
+        // only a typed total is cleared by emptying the box, the result of a paste stays
         delete state.totals[id]
         return keepQuiet()
       }
@@ -1365,20 +1367,39 @@
     }
     const res = PB.checkTotal(pl, U.parseDur(val))
     state.totals[id] = { ok: res.ok, off: res.off, text: res.text, val, sig: signature(pl) }
-    pasteOut[id] = res.ok ? 'This can\'t see the order or the cues.' : ''
+    pasteOut[id] = res.ok ? '<span class="text-success">Total length matches.</span> <span class="soft sm">Paste the playlist to check the order and cues too.</span>' : ''
     keepQuiet()
   }
   document.addEventListener('focusout', (ev) => ev.target.id === 'total' && ev.target.isConnected && totalCheck(ev.target, true))
-  function pasteCheck(el) {
-    const pl = playlistOf(el.dataset.pl)
-    const id = checkKey(pl, el.dataset.scr)
-    const p = PB.checkPaste(pl, el.closest('.dc').querySelector('[data-x=paste]').value, knownClips().map((c) => c.cpl).concat(ctx.features.map((f) => f.cpl)))
-    if (p.unreadable) return (pasteOut[id] = `<span class="text-danger">${esc(p.problems[0])}</span>`), paint()
-    const cues = pl.items.flatMap((it) => it.cues.map((c) => `${c.label} on ${it.label}`))
-    state.totals[id] = { ok: p.ok, text: p.ok ? 'Every clip is there and in order' + (p.cuesSeen ? ', cues too' : '') : p.problems.join('. '), sig: signature(pl) }
-    pasteOut[id] = p.cuesSeen ? '' : `No cues in that text, so check these yourself: ${esc(cues.join(', '))}`
+  function pasteCheck(pl, n, text) {
+    const id = checkKey(pl, n)
+    const known = knownClips().map((c) => c.cpl).concat(ctx.features.map((f) => f.cpl))
+    const p = PB.checkPaste(pl, text, known)
+    delete pasteOut[id]
+    if (!p.ok) {
+      // the right text for another playlist is easy to do with two tabs open
+      const twin = lastPlan.playlists.find((x) => x !== pl && x.screenList.includes(n) && ((r) => r.ok && r.timed)(PB.checkPaste(x, text, known)))
+      if (twin) return (pasteOut[id] = `<span class="text-danger">That is ${esc(twin.name)}, not this one</span>`), paint()
+      if (p.unreadable) return (pasteOut[id] = `<span class="text-danger">${esc(p.problems[0])}</span>`), paint()
+    }
+    const good = p.timed ? `All good: ${p.clips} clips, ${p.cues} cues and every length` : 'Every clip is there and in order' + (p.cuesSeen ? ', cues too' : '')
+    state.totals[id] = { ok: p.ok, text: p.ok ? good : p.problems.join('. '), sig: signature(pl), rows: p.rows, notes: p.notes }
+    if (!p.ok) {
+      state.totals[id].problems = p.problems
+      viewOf[pl.id] = 'full' // so the red lines show
+    }
+    if (!p.timed) pasteOut[id] = `<span class="${p.ok ? 'text-success' : 'text-danger'}">${esc(p.ok ? good : p.problems.length + ' to fix')}.</span> <span class="soft sm">No timecodes in that text${p.cuesSeen ? '' : ' and no cues, so check the cues yourself'}. Highlight the times too for the full check.</span>`
     keepQuiet()
   }
+  // Ctrl+V works anywhere on a playlist job, except in another text box
+  document.addEventListener('paste', (ev) => {
+    const box = document.getElementById('total')
+    if (!box || (ev.target !== box && /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName))) return
+    const text = (ev.clipboardData && ev.clipboardData.getData('text')) || ''
+    if (ev.target === box && text.trim().length < 12) return // just a total
+    ev.preventDefault()
+    if (text.trim()) pasteCheck(playlistOf(box.dataset.pl), Number(box.dataset.scr), text)
+  })
 
   // drag a trailer onto another one to put it in that spot
   let dragging = null
