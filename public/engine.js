@@ -1230,7 +1230,7 @@
   /**
    * Reads what the GDC playlist editor gives when the whole playlist is highlighted and copied. Per clip:
    *   [00:14:12 - 00:15:13]   where it plays, whole seconds, the frames are cut off
-   *   3                       its number
+   *   3                       its number, sometimes stuck to the times and the badges: [..]44KCC is number 4 with 4K and CC
    *   4KCC                    badges, only on some clips
    *   KO60-FLT12-GEN_ADV_...  the name, GDC may cut a long one off with dots
    *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist and [frames]
@@ -1246,7 +1246,9 @@
         cues.push({ label: label.trim(), at: parseDur(at) + (Number(frames) || 0) / 24 })
         return '\n'
       })
-      const raw = rest.trim().replace(/^\d+(?=\s)\s*/, '').replace(/^(?:(?:4K|2K|3D|CC|OC|AD|HI|VI|HFR|HDR|SUB)+\s+)+/, '').split(/[\r\n]/)[0].trim()
+      // the number is on its own, stuck to the badges, or stuck to the name (then it has to be the one that belongs here)
+      const number = new RegExp(`^(?:\\d+(?=\\s)|\\d+?(?=(?:4K|2K|3D|CC|OC|AD|HI|VI|HFR|HDR|SUB)+\\s)|${i + 1})\\s*`)
+      const raw = rest.trim().replace(number, '').replace(/^(?:(?:4K|2K|3D|CC|OC|AD|HI|VI|HFR|HDR|SUB)+\s+)+/, '').split(/[\r\n]/)[0].trim()
       return { start: parseDur(m[1]), end: parseDur(m[2]), name: names.find((n) => raw.endsWith(n)) || raw, cues }
     }).filter((c) => c.name)
   }

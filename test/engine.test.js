@@ -798,6 +798,22 @@ test('party playlists: the real PARTY Doomsday from the theatre passes the paste
   assert.equal(r.cues, 4)
 })
 
+test('paste check: the number can be stuck to the times and the badges', () => {
+  const d = doomsday().items
+  const party = { items: [d[0], Object.assign({}, d[6], { runtime: 31.6 }), Object.assign({}, d[7], { runtime: 5.4 }), d[8], d[10]] }
+  // copied out of the real GDC on 2026-12-24, same playlist, other way of highlighting
+  const text = `[00:00:00 - 00:01:00]1\nBlack MOS 1min\nCue:00:00:00[000] Show Start - Scope\n[00:01:00 - 00:01:31]2\nDeSimone_PreShow_2024_scope_dcp\nCue:00:01:00[000] Feature\n[00:01:31 - 00:01:37]3\nPG-13_RTG_S_EN-XX_2K_20251001\n[00:01:37 - 02:31:13]44KCC\nAvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV\nCue:02:18:43[001] Credits\n[02:31:13 - 02:31:18]5\nBlack MOS 5sec\nCue:02:31:13[021] Show End`
+  assert.deepEqual(PB.checkPaste(party, text, []).problems, [])
+  // the long one the same way, where number 10 is stuck to 4KCC and is not a name the site knows
+  const glued = GDC_REAL.replace(/\]\n(\d+)\n4KCC/g, ']$14KCC').replace(/\]\n(\d+)\n/g, ']$1\n')
+  assert.match(glued, /\]104KCC\n/)
+  const r = PB.checkPaste(doomsday(), glued, [])
+  assert.deepEqual(r.problems, [])
+  assert.match(r.notes[0], /is AvengersDooms_PRO-Tag/)
+  // number, badges and name all on one line
+  assert.deepEqual(PB.checkPaste(doomsday(), GDC_REAL.replace(/\]\n(\d+)\n(4KCC\n)?/g, (m, n, b) => `]${n}${b ? '4KCC ' : ''}`), []).problems, [])
+})
+
 test('either Coke spot of the flight passes the paste check', () => {
   const rows = synth().map((x) => (x.role === 'COKE' ? Object.assign({}, x, { cpl_name: `KO60-FLT12-GEN_ADV_${x.format[0]}_X` }) : x))
   const pl = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] }).playlists[0]
