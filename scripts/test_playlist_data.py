@@ -530,10 +530,7 @@ class Upload(unittest.TestCase):
         rows = {t["name"]: t["rows"] for t in pushes[0]["tabs"]}
         self.assertGreater(len(rows["Currently Downloaded"]), 10)
         self.assertIn("specials", pushes[0])
-        for name in rows:
-            if name != "Currently Downloaded":
-                self.assertEqual(len(rows[name]), 1, name)
-                self.assertIn("moved", rows[name][0][0])
+        self.assertEqual(list(rows), ["Currently Downloaded"], "deleted tabs must not come back")
 
     def test_a_pc_without_a_token_asks_once_a_day_and_uploads_after_approval(self):
         app = {"pairing": True}

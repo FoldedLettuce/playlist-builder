@@ -13,6 +13,8 @@
 - Take out or add any clip on a playlist, deletes stay deleted, automatic cuts when the turnaround is short
 - Closed days, ready light, double-check (length or paste), installed key check, what changed view, week timeline, drag to reorder, undo
 - Shared draft, replacing a saved plan, out of date alerts, sheet age, per projector content check, ingest list with the GDC folder filter
+- One site with pages: Home, Plan, Playlists, Schedule, Ingest and keys, and the admin pages after a login
+- The sheet only needs Printout and (hidden) Currently Downloaded
 - Script: every ad download goes through the certifi first opener and says exactly what failed, weekly ad folders are archived on day 7, finished weeks no longer show as "not ingested yet"
 - Script saves KDMs from email into a Keys folder (never uploads), full run details go to the LOG Discord channel, and the weekly ad cleanup also catches folders that do not end in `_chicago`
 

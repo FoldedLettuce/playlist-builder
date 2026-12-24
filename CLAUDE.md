@@ -4,7 +4,7 @@ Guide for Claude (and humans) working on this repo. Read it before changing anyt
 
 ## What this is
 
-A playlist and schedule generator for Bensenville Centre Theatre (two screens, GDC SR-1000 servers). The owner and developer is Liam, the in-house tech. Staff use the builder page. Liam uses the hidden admin page.
+A playlist and schedule generator for Bensenville Centre Theatre (two screens, GDC SR-1000 servers). The owner and developer is Liam, the in-house tech. Staff use the builder pages. Liam logs in with the button at the bottom of the menu and gets the admin pages in the same menu.
 
 You pick features, dates, and showtimes. The app tells you exactly what to build in each GDC playlist (clips, CPL names, cues, Screenvision ads, trailers) and the exact time code to schedule each one at. Every result is re-verified so the feature starts exactly 10:00 after the posted showtime.
 
@@ -24,9 +24,10 @@ Real data arrives by itself: the trailer script uploads it to `POST /api/script`
 | Path | Job |
 |---|---|
 | `public/engine.js` | ALL scheduling logic. Pure functions, no DOM, no network, no clock. Runs in the browser (`window.PB`) and in Node (`require`) |
-| `public/app.js`, `public/index.html` | Builder UI. Re-renders the whole page on every change. State is saved in `localStorage` key `pb-state-v1` |
+| `public/app.js`, `public/index.html` | The site. One page with a menu, the current page is in the address (`#home`, `#plan`, `#playlists`, `#schedule`, `#ingest`, and after login `#trailers`, `#rules`, `#history`, `#roadmap`). `render()` rebuilds the plan and calls `paint()`, which draws the current page. State is in `localStorage` key `pb-state-v1` and the shared draft |
+| `public/admin.js` | The admin pages (`window.PBAdmin`). No secrets in it, all data comes from `/manage/api` and needs the login |
+| `public/style.css` | All styling, on top of Bootstrap. Colours are variables, dark and light sets at the top. Fonts are Barlow and Barlow Condensed from jsdelivr |
 | `server.js` | Express server. CONFIG block at the top, sheet reader, `/data/rows`, `/data/plans`, `/healthz`, staff basic auth, admin routes |
-| `admin/` | Hidden admin page (served by `server.js` at `adminPath`, never from `public/`) |
 | `data/sample-rows.json` | Sample dataset in the `Playlist Data` tab shape. Real names and dates, PLACEHOLDER run lengths |
 | `tools/make_sample.py` | Regenerates the sample from the real `Current_Trailers.xlsx` |
 | `test/` | `engine.test.js` (rules, with a small hand-checkable synthetic dataset) and `server.test.js` (spawns the real server) |
@@ -46,7 +47,7 @@ Roles: `KDM` (one per key: `cpl_name`, `start_date` and `end_date` as `YYYY-MM-D
 - One path, two methods. `GET /api/script` answers what the script needs (trailers in use, out of date playlists, slug rules, the `mark` of the last upload). `POST /api/script` takes the upload. Everything under `/api/` is script only and needs the key (only `/api/pair` answers without one), so Pangolin lets `/api/*` through and keeps the rest private. What the pages use is under `/data/` and has no login of its own when `APP_USER` is blank, so NEVER put a page route under `/api/`. `/api/in-use` is the old name and still works.
 - The script only uploads when its `mark` differs. The app refuses playlist data without rows or columns, so a bad run never empties the builder. A tab that is not sent keeps its last content.
 - Slug rules (`slug_rules`) live in the app and are edited on the admin page, Trailers. They came over from the sheet's Slug Rules tab once (`rules_ready`), that tab does nothing anymore.
-- The sheet still gets `Currently Downloaded` and the special ads, because the Printout is built from them, and the script still reads the Coke dates and special ads typed on the Printout. The other tabs hold one line saying the list moved. `SHEET_ALL_TABS=True` in the PC's `.env` brings them back, and so does an app outage longer than `SITE_GRACE_HOURS`.
+- The sheet still gets `Currently Downloaded` and the special ads, because the Printout is built from them, and the script still reads the Coke dates and special ads typed on the Printout. The other tabs are not written anymore and can be deleted. `SHEET_ALL_TABS=True` in the PC's `.env` brings them back.
 - The download, delete and matching decisions stay in the Python script, where they are tested. The app shows them and holds the rules.
 
 ## Business rules (encoded in engine.js, locked in by tests)
@@ -84,7 +85,7 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 - The shared draft (`draft` table, `/data/draft`) is one row that is overwritten all the time. It is not history. A save needs the current `rev`, so two computers never overwrite each other silently.
 - `GET /api/script` is called by the script on every run. It returns the trailers in live playlists, the saved playlists that no longer match the sheet (`savedProblems()`, the script posts them to Discord), and it is how the page knows when the script last ran.
 - Sample data must never be saved (`canSave` is false unless `ALLOW_SAMPLE_SAVE=1`, which is for tests only).
-- The admin page has its own password, a signed httpOnly cookie, a rate limit, and a configurable path. No `adminPassword` means no admin routes at all. Do not weaken any of that.
+- The admin pages have their own password, a signed httpOnly cookie and a rate limit (5 wrong tries per address, 30 for everybody together, 15 minutes). The routes are under `/manage/api`, not `/api`, so the proxy keeps them private. No `adminPassword` means no login button and no admin routes at all. Do not weaken any of that.
 - Google credentials stay on the server. `/data/rows` is the only sheet data the browser can ask for. The trailer lists and rules are admin only.
 
 ## Conventions
@@ -110,8 +111,8 @@ Do not change these numbers or rules without Liam saying so. If a rule changes, 
 | Which films default to which showtimes | `defaultFilmSlots()` |
 | Theatre swap logic | `assignScreens()` |
 | Short on time cuts | `nextCut()` in `buildPlan()`, `keepOrder()` |
-| Something on the page | `public/app.js` (the `*Card()` functions) |
-| Something on the admin page | `admin/admin.js`, routes in `server.js` |
+| Something on a page | `public/app.js` (`homePage()`, `planPage()`, `playlistsPage()`, `schedulePage()`, `ingestPage()`), looks in `public/style.css` |
+| Something on an admin page | `public/admin.js`, routes in `server.js` |
 
 ## Checking UI changes
 

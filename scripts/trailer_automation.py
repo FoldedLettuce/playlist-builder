@@ -88,7 +88,6 @@ PLAYLIST_APP_DEFAULT = "https://playlist-builder.foldedlettuce.xyz"      # used 
 # The app also gets everything the script knows (playlist data, the trailer lists) and holds the Slug Rules.
 # Once that works the sheet only gets what the Printout is made of. True = keep filling every tab of the sheet as well.
 SHEET_ALL_TABS = False
-SITE_GRACE_HOURS = 24              # app down for longer than this = go back to filling every tab until it is up again
 
 # --- The Playlist Data tab (the one tab the playlist builder app reads, rebuilt every run) ---
 PLAYLIST_DATA_ENABLED = True
@@ -2355,14 +2354,11 @@ def site_upload(S, tabs, rules=None):
 
 
 def sheet_tabs(S, tabs):
-    """What the sheet still gets. With the app up to date that is only Currently Downloaded, because the Printout is made
-    from it. The other tabs get one line saying where their list went."""
-    ok = S.get("site_ok_at")
-    if SHEET_ALL_TABS or not ok or datetime.now() - datetime.fromisoformat(ok) > timedelta(hours=SITE_GRACE_HOURS):
+    """What the sheet still gets. Once the app took an upload that is only Currently Downloaded, because the Printout is made
+    from it. The other tabs are not sent anymore, not even empty, so they stay gone after somebody deletes them."""
+    if SHEET_ALL_TABS or not S.get("site_ok_at"):
         return tabs
-    return [t if t["name"] == "Currently Downloaded" else
-            {"name": t["name"], "mode": "replace", "headers": [], "rows": [["This list moved to the playlist builder website (admin page, Trailers)."]]}
-            for t in tabs]
+    return [t for t in tabs if t["name"] == "Currently Downloaded"]
 
 
 def protect_deletes(plan, in_use, err):

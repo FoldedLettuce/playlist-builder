@@ -41,8 +41,8 @@ All of this happens in the folder that has your current `trailer_automation.py`.
 ## Where the data goes
 
 The script uploads the playlist data and every trailer list to the playlist app. The lists and the rules are on the app's admin page, Trailers.
-Once an upload went through, the sheet only gets Currently Downloaded and the special ads, which is what the Printout is made of. The other tabs say the list moved, and the Slug Rules tab does nothing anymore.
-`SHEET_ALL_TABS=True` in `.env` fills every tab again. If the app is down for more than a day that happens by itself.
+Once an upload went through, the sheet only gets Currently Downloaded and the special ads, which is what the Printout is made of. Every other tab except Printout can be deleted, and Currently Downloaded can be hidden (not deleted).
+`SHEET_ALL_TABS=True` in `.env` fills every tab again.
 `python launcher.py --check` has a `Playlist app` line that says if uploads work.
 
 ## The Playlist Data table (what the playlist builder app reads)

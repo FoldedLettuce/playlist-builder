@@ -8,7 +8,7 @@ Working on the code? Read `CLAUDE.md` first.
 ## What's in here
 - `/` the builder (staff login is basic auth in CONFIG)
 - **Save this plan** stores a snapshot forever in `db/history.db` (SQLite, built into Node 22, nothing extra to install). Saved plans can't be edited or deleted, not even by SQL. Back that file up.
-- The hidden admin page (`ADMIN_PATH`, default `/admin`, OFF until you set `ADMIN_PASSWORD`) lists every saved plan, shows the full playlists/schedule as they were, can reopen one in the builder, and exports everything as JSON. It also shows `ROADMAP.md`. Pick an obscure path and a long password.
+- **Admin login** at the bottom of the menu (only there when `ADMIN_PASSWORD` is set) adds the admin pages: trailer lists, rules, every saved plan (with reopen and a JSON export) and the roadmap. Use a long password.
 - Sample data can't be saved (the history is permanent, so no junk goes in).
 - A film can run at most 7 days.
 

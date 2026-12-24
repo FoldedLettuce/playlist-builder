@@ -19,6 +19,8 @@
   let draftTimer = null
   let draftNote = ''
   const undoStack = []
+  let loadError = ''
+  let adminState = 'off' // 'off' = no admin password set, 'out' = logged out, 'in' = logged in
   let lastJson = ''
   const baseOf = {} // playlist id -> which playlist the "what changed" view compares with
   const pasteOut = {} // results of the paste boxes, shown until the next reload
@@ -38,7 +40,8 @@
     if (!Array.isArray(s.closed)) s.closed = [] // days the theatre is closed
     if (!s.totals) s.totals = {} // double-check results, by playlist + screen + exact content
     if (!s.keyText) s.keyText = {} // screen -> { at, text } copied from the GDC KDM page
-    if (!s.view) s.view = 'full' // or 'changes'
+    if (!['edit', 'build', 'check'].includes(s.view)) s.view = 'edit' // what the playlists page shows
+    if (!s.buildView) s.buildView = 'changes' // or 'full'
     s.films.forEach((f) => (f.trailerCount = 0))
     return s
   }
@@ -103,7 +106,10 @@
       sending = false
     }
   }
-  const showDraftNote = () => (document.getElementById('draftNote').innerHTML = draftNote)
+  const showDraftNote = () => {
+    const box = document.getElementById('draftNote')
+    if (box) box.innerHTML = draftNote
+  }
   async function getDraft() {
     const r = await fetch('data/draft', { credentials: 'same-origin' })
     if (!r.ok) throw new Error('HTTP ' + r.status)
@@ -221,7 +227,8 @@
       ctx = PB.loadData(meta.rows)
       await loadRecent()
       if (draftRev === null) await loadDraft()
-      document.getElementById('dataStatus').innerHTML = `${{ sample: 'SAMPLE data', sheet: 'Sheet', script: 'Live from the script' }[meta.source]} · ${ctx.features.length} features · ${ctx.trailers.length} trailers · ${sheetAge()}`
+      loadError = ''
+      document.getElementById('dataStatus').innerHTML = `${meta.source === 'sample' ? 'Sample data. ' : ''}${sheetAge()}`
       rollWeek()
       applyDefaultSlots() // a fresh browser starts with the default showtimes picked
       // drop selections that vanished from the sheet
@@ -230,7 +237,8 @@
       })
       render()
     } catch (e) {
-      document.getElementById('app').innerHTML = `<div class="alert alert-danger">Could not load the sheet data (${esc(e.message)}). Try Refresh, and check the server log if it keeps happening.</div>`
+      loadError = `Could not load the playlist data (${e.message}). Press Refresh. If it keeps happening, check that the app is running on vm1.`
+      paint()
     } finally {
       btn.disabled = false
     }
@@ -251,11 +259,11 @@
 
   // The trailer script checks in with the server on every run. If it goes quiet the sheet is getting old.
   function sheetAge() {
-    if (meta.source === 'sample') return 'loaded ' + new Date(meta.fetchedAt).toLocaleTimeString()
-    if (!meta.scriptSeen) return '<span class="text-warning">script has not checked in yet</span>'
+    if (meta.source === 'sample') return 'Loaded ' + new Date(meta.fetchedAt).toLocaleTimeString()
+    if (!meta.scriptSeen) return '<span class="text-warning">Script has not checked in yet</span>'
     const min = Math.max(0, Math.round((Date.now() - new Date(meta.scriptSeen)) / 60000))
     const ago = min < 60 ? `${min} min` : min < 2880 ? `${Math.round(min / 60)} hr` : `${Math.round(min / 1440)} days`
-    return min > 45 ? `<span class="text-warning">&#9888; script last ran ${ago} ago, the data may be old</span>` : `script ran ${ago} ago`
+    return min > 45 ? `<span class="text-warning">Script last ran ${ago} ago, the data may be old</span>` : `Script ran ${ago} ago`
   }
 
   /* ------------------------------------------------------ trailer memory */
@@ -317,32 +325,168 @@
       plan = PB.buildPlan(ctx, input)
     } catch (e) {
       console.error(e)
-      document.getElementById('app').innerHTML = `<div class="alert alert-danger">Something went wrong building the plan: ${esc(e.message)}</div>`
+      loadError = `Something went wrong building the plan: ${e.message}. Press Undo to go back one step.`
+      paint()
       return
     }
+    loadError = ''
     lastPlan = plan
-    document.getElementById('banner').innerHTML =
-      meta.source === 'sample'
-        ? `<div class="alert alert-warning py-2"><b>SAMPLE DATA.</b> Names and dates come from your real sheet, but every run length is a placeholder, so the times below are for testing only (and saving is switched off). The real data shows up as soon as the trailer script uploads (see the README).</div>`
-        : ''
-    const html = [
-      '<div id="draftNote">' + draftNote + '</div>',
-      staleHtml(),
-      filmsCard(),
-      flagsHtml(plan),
-      saveBar(plan),
-      plan.schedule.length || plan.playlists.length ? theaterCard(plan) + playlistsCard(plan) + scheduleCard(plan) : emptyState(),
-      ingestCard(),
-      dataNotes(),
-      calcCard(),
-    ].join('')
-    document.getElementById('app').innerHTML = html
-    restoreOpen()
     document.getElementById('undoBtn').disabled = !undoStack.length
-    document.getElementById('footnote').innerHTML = `<details><summary>The rules this uses</summary>
-      Feature starts <b>${CFG.leadMin}:00</b> after the posted showtime. Preshow aims for ${CFG.preshowIdealMin} min (${CFG.preshowMinMin} minimum). Each Projector Flat / Scope / F-200 cue pauses the playlist ${CFG.pauseSec}s and is counted.
+    paint()
+  }
+
+  /* --------------------------------------------------------------- pages */
+  // The page is in the address (#playlists), so back, forward and bookmarks work.
+  const PAGES = { home: 'Home', plan: 'Plan', playlists: 'Playlists', schedule: 'Schedule', ingest: 'Ingest and keys' }
+  const ADMIN_PAGES = { trailers: 'Trailers', rules: 'Rules', history: 'Saved plans', roadmap: 'Roadmap' }
+  const route = () => {
+    const [name, ...rest] = decodeURIComponent(location.hash.slice(1)).split('/')
+    return { page: PAGES[name] || ADMIN_PAGES[name] || name === 'login' ? name : 'home', arg: rest.join('/') }
+  }
+  let painted = ''
+  function paint() {
+    const { page, arg } = route()
+    const app = document.getElementById('app')
+    paintNav(page)
+    document.title = `${PAGES[page] || ADMIN_PAGES[page] || 'Log in'}, Playlist Builder`
+    const moved = painted !== page
+    painted = page
+    const isAdmin = !!ADMIN_PAGES[page] || page === 'login'
+    document.getElementById('banner').innerHTML =
+      meta && meta.source === 'sample' && !isAdmin
+        ? `<div class="alert alert-warning py-2"><b>Sample data.</b> The run lengths are placeholders, so these times are only for testing and saving is off. The real data shows up once the trailer script uploads.</div>`
+        : ''
+    if (isAdmin) {
+      if (adminState === 'in' && page !== 'login') PBAdmin.show(page, app, arg)
+      else PBAdmin.login(app, page)
+    } else if (loadError) app.innerHTML = `<div class="alert alert-danger">${esc(loadError)}</div>`
+    else if (lastPlan) {
+      app.innerHTML = '<div id="draftNote">' + draftNote + '</div>' + { home: homePage, plan: planPage, playlists: playlistsPage, schedule: schedulePage, ingest: ingestPage }[page](lastPlan, arg)
+      restoreOpen()
+    }
+    if (moved) window.scrollTo(0, 0)
+  }
+  function paintNav(page) {
+    const lights = lastPlan ? lastPlan.playlists.map((pl) => worst(readyChecks(pl))) : []
+    const lamp = lights.length ? `<span class="light light-${lights.includes('error') ? 'error' : lights.includes('warn') ? 'warn' : 'ok'}"></span>` : ''
+    const extra = { playlists: lamp, ingest: ctx && ctx.ingest.length ? `<span class="n">${ctx.ingest.length}</span>` : '' }
+    const link = (names) => ([id, text]) => `<a href="#${id}" ${id === page ? 'class="on" aria-current="page"' : ''}>${text}${names[id] || ''}</a>`
+    document.getElementById('nav').innerHTML = Object.entries(PAGES).map(link(extra)).join('')
+    const admin = document.getElementById('adminNav')
+    admin.hidden = adminState !== 'in'
+    admin.innerHTML = Object.entries(ADMIN_PAGES).map(link({})).join('')
+    const btn = document.getElementById('loginBtn')
+    btn.hidden = adminState === 'off'
+    btn.textContent = adminState === 'in' ? 'Log out' : 'Admin login'
+  }
+  window.addEventListener('hashchange', paint)
+  document.getElementById('loginBtn').addEventListener('click', async () => {
+    if (adminState !== 'in') return void (location.hash = 'login')
+    await PBAdmin.logout()
+    adminState = 'out'
+    if (ADMIN_PAGES[route().page]) location.hash = 'home'
+    else paint()
+  })
+  PBAdmin.onChange = (now, next) => {
+    adminState = now
+    if (next && next !== route().page) location.hash = next
+    else paint()
+  }
+  const head = (title, text, right) => `<div class="page-head"><h1>${title}</h1>${right || ''}${text ? `<p>${text}</p>` : ''}</div>`
+
+  /* ---- home */
+  const clockSec = (c) => U.parseDur(c)
+  // every show of the saved plans on one screen and day. Plans are newest first, so a newer one wins a showtime.
+  function savedShows(n, day) {
+    const out = []
+    for (const p of livePlans) {
+      if ((p.closed || []).includes(day)) continue
+      for (const x of p.shows || []) {
+        if (x.screen !== n || day < x.startDate || day > x.endDate || out.some((o) => o.showtime === x.showtime)) continue
+        const pl = recent.find((q) => q.planId === p.id && q.name === x.playlist) || {}
+        const start = clockSec(x.startClock)
+        let end = clockSec(x.showEnd)
+        if (end < start) end += 86400
+        out.push({ showtime: x.showtime, title: pl.title || x.playlist, flat: pl.framing !== 'SCOPE', start, end, sec: U.parseHM(x.showtime) })
+      }
+    }
+    return out.sort((a, b) => a.sec - b.sec)
+  }
+  function house(n) {
+    const today = todayISO()
+    const d = new Date()
+    const now = d.getHours() * 3600 + d.getMinutes() * 60
+    const shows = savedShows(n, today)
+    let next = shows.find((s) => s.end > now)
+    let day = today
+    for (let i = 1; !next && i <= 14; i++) {
+      day = U.addDays(today, i)
+      next = savedShows(n, day)[0]
+    }
+    const shut = livePlans.some((p) => (p.closed || []).includes(today)) || state.closed.includes(today)
+    const line = !next
+      ? 'No saved plan has a show on this screen in the next two weeks.'
+      : day !== today
+        ? `${shut ? 'Closed today. ' : ''}Next show ${dayLabel(day)} at ${U.fmt12(next.sec)}`
+        : now >= next.start
+          ? `Playing now, ends ${U.fmt12(next.end)}`
+          : `Next show ${U.fmt12(next.sec)}, playlist starts ${U.fmt12(next.start, true)}`
+    return `<section class="house"><h2>${scr(n)} <a href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">Open GDC</a></h2>
+      <div class="house-screen"><div class="house-pic ${next ? (next.flat ? 'flat' : '') : 'dark'}"><div class="house-title">${next ? esc(next.title) : 'Nothing scheduled'}</div><div class="house-next">${line}</div></div></div>
+      ${day === today && shows.length ? `<ul class="house-shows">${shows.map((s) => `<li class="${s.end <= now ? 'past' : ''}"><b>${U.fmt12(s.sec)}</b> <span>${esc(s.title)}</span> <span class="ml-auto">ends ${U.fmt12(s.end)}</span></li>`).join('')}</ul>` : ''}</section>`
+  }
+  const todoRow = (level, name, text, page) => `<li>${page ? `<a href="#${page}">` : '<div class="row-line">'}<span class="light light-${level}"></span><b>${name}</b><span>${text}</span>${page ? '</a>' : '</div>'}</li>`
+  function homePage(plan) {
+    const pls = plan.playlists
+    const pairs = pls.flatMap((pl) => pl.screenList.map((n) => [pl, n]))
+    const checks = pairs.map(([pl, n]) => doubleChecked(pl, n))
+    const keys = pairs.map(([pl, n]) => installedKey(pl, n))
+    const good = (list, ok) => list.filter(ok).length
+    const drafts = pls.filter((p) => p.draft).length
+    const saved = savedState(plan)
+    const left = [1, 2].map((n) => ctx.ingest.filter((x) => !x.on.includes(n)).length)
+    const steps = !pls.length
+      ? [todoRow('warn', 'Pick the films', 'Nothing is planned for the coming week yet.', 'plan')]
+      : [
+          todoRow('ok', 'Pick the films', esc(plan.films.map((f) => f.title).join(', ')), 'plan'),
+          left[0] + left[1] ? todoRow('warn', 'Ingest trailers', `${left[0]} left for ${scr(1)}, ${left[1]} for ${scr(2)}`, 'ingest') : todoRow('ok', 'Ingest trailers', 'Nothing left to ingest', 'ingest'),
+          drafts ? todoRow('warn', 'SV ads', `Still missing for ${drafts} playlist${drafts > 1 ? 's' : ''}, so those times are a draft`, 'playlists') : todoRow('ok', 'SV ads', 'All here', 'playlists'),
+          todoRow(checks.some((c) => c && !c.ok) ? 'error' : good(checks, (c) => c && c.ok) === pairs.length ? 'ok' : 'warn', 'Build and check', `${good(checks, (c) => c && c.ok)} of ${pairs.length} double-checked`, 'playlists'),
+          todoRow(keys.some((k) => k.level === 'error') ? 'error' : keys.every((k) => k.level === 'ok') ? 'ok' : 'warn', 'Keys loaded', `${good(keys, (k) => k.level === 'ok')} of ${pairs.length} confirmed on the projector`, 'ingest'),
+          todoRow(saved.level, 'Save the plan', saved.text, 'schedule'),
+        ]
+    const attention = staleRows()
+      .map((x) => todoRow('error', esc(x.name), esc(x.text), 'playlists'))
+      .concat(plan.flags.filter((f) => f.level !== 'info').map((f) => todoRow(f.level === 'error' ? 'error' : 'warn', f.level === 'error' ? 'Fix' : 'Look at', esc(f.text), /:/.test(f.text) && pls.some((p) => f.text.startsWith(p.name)) ? 'playlists' : 'plan')))
+    const old = /text-warning/.test(sheetAge()) ? [todoRow('warn', 'Trailer script', sheetAge())] : []
+    const list = old.concat(attention)
+    return `${head('Home')}
+      <div class="houses block">${house(1)}${house(2)}</div>
+      <div class="two"><section class="block"><h2>${pls.length ? `Getting ${esc(planLabel(plan).split(' · ').slice(-1)[0])} ready` : 'Next week'}</h2><ol class="todo">${steps.join('')}</ol></section>
+      <section class="block"><h2>Needs attention</h2>${list.length ? `<ul class="todo">${list.slice(0, 14).join('')}</ul>` : '<p class="status-ok">Nothing right now.</p>'}</section></div>`
+  }
+
+  /* ---- plan */
+  function planPage(plan) {
+    return `${head('Plan', 'Pick what plays and when. The top film sets the dates for all of them.')}
+      ${filmsCard()}
+      ${flagsHtml(plan)}
+      ${plan.theater.length ? theaterCard(plan) : '<p class="text-muted">Pick a feature and the week shows up here.</p>'}
+      ${rulesHtml()}${dataNotes()}${saveBar(plan)}`
+  }
+  const rulesHtml = () => `<details class="small text-muted mb-3"><summary>The rules this uses</summary><p style="max-width:75ch">
+      Feature starts <b>${CFG.leadMin}:00</b> after the posted showtime. Preshow aims for ${CFG.preshowIdealMin} min (${CFG.preshowMinMin} minimum). Each Projector Flat, Scope or F-200 cue pauses the playlist ${CFG.pauseSec}s and is counted.
       Turnaround target is ${CFG.gapIdealMin} min, minimum ${CFG.gapHardMin}. Short on time cuts trailers first (keeps one), then the late SV ad, then the last trailer, and never touches a playlist you edited.
-      SV weeks start Monday and restart at the first Monday of the calendar year. A film can run at most ${CFG.maxRunDays} days.</details>`
+      SV weeks start Monday and restart at the first Monday of the calendar year. A film can run at most ${CFG.maxRunDays} days.</p></details>`
+
+  // is what is on the screen the same as what was saved?
+  function savedState(plan) {
+    const match = (pl) => recent.find((p) => p.name === pl.name && p.start === pl.start && p.end === pl.end)
+    const found = plan.playlists.map(match)
+    if (!found.some(Boolean)) return { level: 'warn', text: 'Not saved yet' }
+    const same = plan.playlists.every((pl, i) => found[i] && found[i].items.map((x) => x.cpl).join('|') === pl.items.map((x) => x.cpl).join('|'))
+    const id = Math.max(...found.filter(Boolean).map((p) => p.planId))
+    return same ? { level: 'ok', text: `Saved as plan #${id}` } : { level: 'warn', text: `Changed since you saved plan #${id}` }
   }
 
   // saved plans whose days overlap this one, a new save takes over from them
@@ -356,11 +500,11 @@
     if (!plan.playlists.length) return ''
     const can = meta.canSave
     const old = overlapping(plan)
-    return `<div class="d-flex align-items-center mb-3">
-      <input class="form-control form-control-sm mr-2" style="max-width:320px" id="noteBox" placeholder="Optional note for the history" value="${esc(noteText)}">
-      <button class="btn btn-sm btn-success" data-act="save" ${can ? '' : 'disabled title="Saving is off while using sample data"'}>&#128190; Save this plan</button>
-      ${old.length ? `<label class="small mb-0 ml-3"><input type="checkbox" id="replaceBox" checked> replaces saved plan ${old.map((p) => '#' + p.id).join(', ')}</label>` : ''}
-      <span class="ml-3 small" id="saveMsg">${saveMsg || '<span class="text-muted">Save it once it is final. That keeps its trailers off the delete list and carries them over next week.</span>'}</span></div>`
+    const now = savedState(plan)
+    return `<div class="savebar"><span id="saveMsg">${saveMsg || `<span class="light light-${now.level}"></span> ${now.text}`}</span>
+      <input class="form-control form-control-sm ml-auto" id="noteBox" aria-label="Note" placeholder="Note (optional)" value="${esc(noteText)}">
+      ${old.length ? `<label class="mb-0 small"><input type="checkbox" id="replaceBox" checked> replaces plan ${old.map((p) => '#' + p.id).join(', ')}</label>` : ''}
+      <button class="btn btn-primary" data-act="save" ${can ? '' : 'disabled title="Saving is off while using sample data"'}>Save this plan</button></div>`
   }
 
   function planLabel(plan) {
@@ -387,17 +531,13 @@
       })
       const j = await r.json().catch(() => ({}))
       if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status)
-      saveMsg = `<span class="status-ok">&#10003; Saved as #${j.id}</span>`
+      saveMsg = `<span class="status-ok">&#10003; Saved as plan #${j.id}</span>`
       noteText = ''
       await loadRecent()
     } catch (e) {
-      saveMsg = `<span class="status-bad">Not saved: ${esc(e.message)}</span>`
+      saveMsg = `<span class="status-bad">Not saved. ${esc(e.message)}</span>`
     }
     render()
-  }
-
-  function emptyState() {
-    return `<div class="card"><div class="card-body text-center text-muted py-5">Pick a feature above and your playlists and schedule times show up here.</div></div>`
   }
 
   /* ---- 1. films */
@@ -413,14 +553,15 @@
         const slotBtns = state.slots
           .map((s) => {
             const on = f.slots.includes(s.id)
-            return `<button type="button" class="btn btn-sm slot-btn ${on ? 'btn-primary' : 'btn-outline-secondary'}" data-act="slot" data-film="${f.id}" data-slot="${s.id}">${U.fmt12(U.parseHM(s.time)).replace(' ', '')}<br><small>#${s.screen}</small></button>`
+            return `<button type="button" class="btn btn-sm slot-btn ${on ? 'btn-primary' : 'btn-outline-secondary'}" data-act="slot" data-film="${f.id}" data-slot="${s.id}">${U.fmt12(U.parseHM(s.time)).replace(' ', '')}<br><small>${scr(s.screen)}</small></button>`
           })
           .join(' ')
         const ratingSel = ['', 'G', 'PG', 'PG-13', 'R'].map((r) => `<option value="${r}" ${f.ratingOverride === r ? 'selected' : ''}>${r || 'rating: auto'}</option>`).join('')
-        return `<div class="film-row bg-white rounded border p-2 mb-2">
+        return `<div class="film-row">
           <div class="form-row align-items-center">
             <div class="col-lg-4 mb-2"><select class="custom-select" data-act="feature" data-film="${f.id}">${opts(f.featureKey)}</select>
-              ${feat ? `<div class="small text-muted mt-1">${U.fmtHMS(feat.runtime || 0)} runtime · ${feat.framing === 'F200' ? 'F-200 flat' : feat.framing.toLowerCase()}${feat.openDate ? ' · opens ' + U.fmtShortDate(feat.openDate) : ''}</div>` : ''}</div>
+              ${feat ? `<div class="small text-muted mt-1">${U.fmtHMS(feat.runtime || 0)} runtime · ${feat.framing === 'F200' ? 'F-200 flat' : feat.framing.toLowerCase()}${feat.openDate ? ' · opens ' + U.fmtShortDate(feat.openDate) : ''}
+                <details class="d-inline-block ml-2" ${f.ratingOverride || U.rank(feat.rating) === -1 ? 'open' : ''}><summary>Wrong rating?</summary><select class="custom-select custom-select-sm mt-1" data-act="rating" data-film="${f.id}">${ratingSel}</select></details></div>` : ''}</div>
             <div class="col-lg-3 mb-2">
               <div class="input-group input-group-sm">
                 <input type="date" class="form-control" value="${f.start}" data-act="start" data-film="${f.id}">
@@ -429,12 +570,9 @@
               </div>
               <div class="mt-1 small">end: <a href="#" data-act="endq" data-q="tue" data-film="${f.id}">Tue</a> · <a href="#" data-act="endq" data-q="thu" data-film="${f.id}">Thu</a> · <a href="#" data-act="endq" data-q="sun" data-film="${f.id}">Sun</a> · <a href="#" data-act="endq" data-q="7" data-film="${f.id}">7 days</a> <span class="text-muted">(max 7)</span></div>
             </div>
-            <div class="col-lg-3 mb-2">${slotBtns}</div>
-            <div class="col-lg-2 mb-2 d-flex">
-              <div class="flex-grow-1">
-                <details class="small" ${f.ratingOverride || (feat && U.rank(feat.rating) === -1) ? 'open' : ''}><summary class="text-muted">wrong rating?</summary><select class="custom-select custom-select-sm mt-1" data-act="rating" data-film="${f.id}">${ratingSel}</select></details>
-              </div>
-              ${state.films.length > 1 ? `<a href="#" class="ml-2 x-btn" data-act="remove" data-film="${f.id}" title="Remove film">&#10005;</a>` : ''}
+            <div class="col-lg-4 mb-2 slots">${slotBtns}</div>
+            <div class="col-lg-1 mb-2 text-right">
+              ${state.films.length > 1 ? `<button type="button" class="x-btn" data-act="remove" data-film="${f.id}" title="Remove film" aria-label="Remove film">&#10005;</button>` : ''}
             </div>
           </div>
           ${f.exclude.length ? `<div class="small text-muted">Skipping trailers: ${f.exclude.map((k) => esc((ctx.trailers.find((t) => t.key === k) || {}).title || k)).join(', ')} <a href="#" data-act="unexclude" data-film="${f.id}">(undo)</a></div>` : ''}
@@ -444,8 +582,7 @@
     const times = state.slots
       .map((s) => `<span class="mr-3 nowrap">#${s.screen} <input type="time" value="${s.time}" data-act="slottime" data-slot="${s.id}" class="form-control form-control-sm d-inline-block" style="width:110px"></span>`)
       .join('')
-    return `<div class="card mb-3"><div class="card-body">
-      <div class="section-title mb-2">1. What's playing</div>
+    return `<div class="block">
       ${rows}
       ${daysStrip()}
       <div class="d-flex align-items-center">
@@ -453,7 +590,7 @@
         <details class="ml-4 small"><summary class="text-muted">Showtimes (default 3:30 / 4:00 / 6:30 / 7:00)</summary><div class="mt-2">${times}</div></details>
         ${state.slotsTouched ? `<a href="#" class="ml-3 small" data-act="resetslots">reset showtime picks</a>` : ''}
       </div>
-    </div></div>`
+    </div>`
   }
 
   function daysStrip() {
@@ -462,9 +599,9 @@
     if (!a || !b || U.daysBetween(a, b) > 20) return ''
     const btn = (d) => {
       const shut = state.closed.includes(d)
-      return `<button type="button" class="btn btn-sm ${shut ? 'btn-danger' : 'btn-outline-secondary'} mr-1 mb-1" data-act="closeday" data-day="${d}" title="${shut ? 'Closed. Click to open' : 'Open. Click if the theatre is closed'}">${dayLabel(d)}${shut ? '<br><small>closed</small>' : ''}</button>`
+      return `<button type="button" class="btn btn-sm ${shut ? 'btn-danger' : 'btn-outline-secondary'} mr-1 mb-1" data-act="closeday" data-day="${d}" title="${shut ? 'Closed. Click to open' : 'Open. Click if the theatre is closed'}">${dayLabel(d)}${shut ? ' closed' : ''}</button>`
     }
-    return `<div class="mb-2"><span class="small text-muted mr-2">Closed any day? Click it:</span>${U.dateRange(a, b).map(btn).join('')}</div>`
+    return `<div class="days my-3"><div class="mb-1">Click a day the theatre is closed</div>${U.dateRange(a, b).map(btn).join('')}</div>`
   }
 
   function trailerBanner(pl) {
@@ -489,7 +626,7 @@
     const m = PB.manualTimes(CFG, { showSec, featureTC: tc, pauses, runtime: feat ? feat.runtime : null, ffec: feat ? feat.ffec : null, afterSec: U.parseDur(c.after) || 0 })
     const row = (label, val, big) => `<tr><td>${label}</td><td class="mono nowrap ${big ? 'big-time' : ''}">${val == null ? '<span class="text-muted">pick the feature CPL</span>' : copyable(U.fmtClock(val))}</td></tr>`
     const short = m.preshowSec < CFG.preshowMinMin * 60 ? `<div class="small text-warning mt-1">Preshow is ${U.fmtHMS(m.preshowSec)}, shorter than your ${CFG.preshowMinMin} min minimum.</div>` : ''
-    return `<table class="table table-sm table-bordered bg-white mb-1" style="max-width:420px"><tbody>
+    return `<table class="table table-sm table-bordered mb-1" style="max-width:420px"><tbody>
       ${row('Schedule it at', m.startSec, true)}
       ${row('Feature starts', m.featureStartSec)}
       ${row('Feature ends', m.featureEndSec)}
@@ -504,8 +641,7 @@
       .map((f) => `<option value="${esc(f.key)}" ${f.key === c.featureKey ? 'selected' : ''}>${esc(f.title)} (${esc(f.rating || 'NR')} · ${f.framing === 'F200' ? 'F-200' : f.framing.toLowerCase()})</option>`)
       .join('')
     const pauseOpt = (v, t) => `<option value="${v}" ${String(c.pauses) === v ? 'selected' : ''}>${t}</option>`
-    return `<details class="card mb-3" data-id="calc"><summary class="card-header py-2"><span class="section-title">6. Manual playlist calculator</span>
-        <small class="text-muted"> (building one by hand? type where the feature starts and the showtime)</small></summary>
+    return `<details class="card mb-3" data-id="calc"><summary class="card-header py-2"><span class="font-weight-bold">Calculator for a playlist you build by hand</span></summary>
       <div class="card-body">
         <div class="form-row align-items-end">
           <div class="col-auto mb-2"><label class="small mb-0">Posted showtime</label><input type="time" class="form-control form-control-sm" style="width:120px" value="${esc(c.showtime)}" data-calc="showtime"></div>
@@ -521,17 +657,19 @@
   }
 
   /* ---- saved playlists that no longer match the sheet */
-  function staleHtml() {
+  function staleRows() {
     const today = todayISO()
-    const rows = []
-    for (const p of recent) for (const t of PB.savedProblems(ctx, CFG, p, [], p.closed, today)) rows.push(`<li><b>${esc(p.name)}</b> (saved plan #${p.planId}): ${esc(t)}</li>`)
-    return rows.length ? `<div class="alert alert-danger py-2"><b>Saved playlists that need a look</b><ul class="mb-0 pl-3">${rows.slice(0, 12).join('')}</ul></div>` : ''
+    return recent.flatMap((p) => PB.savedProblems(ctx, CFG, p, [], p.closed, today).map((text) => ({ name: p.name, planId: p.planId, text })))
+  }
+  function staleHtml() {
+    const rows = staleRows()
+    return rows.length ? `<div class="alert alert-danger py-2"><b>Saved playlists that need a look</b><ul class="mb-0 pl-3">${rows.slice(0, 12).map((x) => `<li><b>${esc(x.name)}</b> (plan #${x.planId}): ${esc(x.text)}</li>`).join('')}</ul></div>` : ''
   }
 
   /* ---- flags */
   function flagsHtml(plan) {
     const f = plan.flags.filter((x) => x.level !== 'info')
-    if (!f.length) return plan.playlists.length ? `<div class="alert alert-success py-2">All timing checks passed. Every feature starts ${CFG.leadMin}:00 after its showtime.</div>` : ''
+    if (!f.length) return plan.playlists.length ? `<div class="alert alert-success py-2">Every feature starts ${CFG.leadMin}:00 after its showtime.</div>` : ''
     const errs = f.filter((x) => x.level === 'error')
     const warns = f.filter((x) => x.level === 'warn')
     return (
@@ -575,12 +713,12 @@
             return `<tr><td>${scr(s.screen)}${s.swapped ? ' <span class="badge badge-warning">swapped</span>' : ''}</td><td class="mono">${U.fmt12(s.showSec)}</td><td>${esc(s.film.title)}</td><td class="mono">${U.fmt12(s.start, true)}</td><td class="mono">${U.fmt12(s.end, true)}</td><td class="${cls}">${gap}</td></tr>`
           })
           .join('')
-        return `<div class="mb-3"><div class="font-weight-bold mb-1">${esc(rangeLabel(g.from, g.to))}</div>
+        return `<div class="block"><h2>${esc(rangeLabel(g.from, g.to))}</h2>
           ${timeline(g)}
-          <table class="table table-sm table-bordered bg-white mb-0"><thead class="thead-light"><tr><th>Screen</th><th>Showtime</th><th>Film</th><th>Preshow starts</th><th>Show ends</th><th>Turnaround before preshow</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          <div class="table-responsive">          <table class="table table-sm table-bordered mb-0"><thead class="thead-light"><tr><th>Screen</th><th>Showtime</th><th>Film</th><th>Preshow starts</th><th>Show ends</th><th>Turnaround before preshow</th></tr></thead><tbody>${rows}</tbody></table></div></div>`
       })
       .join('')
-    return `<div class="card mb-3"><div class="card-body"><div class="section-title mb-2">2. Theatre plan <small class="text-muted font-weight-normal">(who plays where, swaps worked out for you)</small></div>${blocks}</div></div>`
+    return blocks
   }
 
   /* ---- 3. playlists */
@@ -622,7 +760,7 @@
     const out = [
       line('Ads', of('ads'), 'all there'),
       reported ? line('Content', of('content'), 'on every projector it plays on') : { name: 'Content', level: 'warn', text: 'the script has not reported which projector has what yet' },
-      ctx.kdmListed ? line('Key file', of('keys'), 'covers the run') : { name: 'Key file', level: 'warn', text: 'no key list in the sheet' },
+      ctx.kdmListed ? line('Key file', of('keys'), 'covers the run') : { name: 'Key file', level: 'warn', text: 'the script has not sent a key list yet' },
       line('Timing', timing, 'feature starts on the dot'),
     ]
     for (const n of pl.screenList) out.push(Object.assign({ name: 'Key loaded' }, installedKey(pl, n)))
@@ -636,18 +774,18 @@
 
   /* ---- what changed: how to get this playlist out of one that already exists */
   function bases(plan, pl) {
-    const list = plan.playlists.filter((p) => p !== pl && p.start < pl.start).map((p) => ({ id: 'plan:' + p.id, name: p.name + ' (this plan)', title: p.title, end: p.end, items: p.items }))
+    const list = plan.playlists.filter((p) => p !== pl && p.start < pl.start).map((p) => ({ id: 'plan:' + p.id, name: p.name + ' (this plan)', start: p.start, title: p.title, end: p.end, items: p.items }))
     const seen = new Set()
     for (const p of recent) {
       if (!p.items || !p.items.length || seen.has(p.name)) continue
       seen.add(p.name)
-      list.push({ id: `saved:${p.planId}:${p.name}`, same: p.name === pl.name, name: `${p.name} (saved #${p.planId})`, title: p.title, end: p.end, items: p.items })
+      list.push({ id: `saved:${p.planId}:${p.name}`, same: p.name === pl.name, name: `${p.name} (saved #${p.planId})`, start: p.start, title: p.title, end: p.end, items: p.items })
     }
     const mine = new Set(pl.items.map((i) => i.cpl))
     list.forEach((b) => (b.shared = b.items.filter((i) => mine.has(i.cpl)).length))
     // this same playlist as you saved it: first when you changed it since (edit it in place), last when nothing changed
     const own = (b) => (!b.same ? 0 : PB.diffPlaylists(b.items, pl.items).steps.length ? 1 : -1)
-    return list.sort((a, b) => own(b) - own(a) || b.shared - a.shared || b.end.localeCompare(a.end)).slice(0, 12)
+    return list.sort((a, b) => own(b) - own(a) || (a.start > pl.start) - (b.start > pl.start) || b.shared - a.shared || b.end.localeCompare(a.end)).slice(0, 12)
   }
   function changesHtml(plan, pl) {
     const list = bases(plan, pl)
@@ -680,18 +818,30 @@
         ${t ? `<div class="mt-1 ${t.ok ? 'status-ok' : 'status-bad'}">${t.ok ? '&#10003;' : '&#10007;'} ${esc(t.text)}</div>` : ''}
         ${out ? `<div class="mt-1 small">${out}</div>` : ''}</div>`
     }
-    return `<details class="mt-2" data-id="dc:${esc(pl.id)}"><summary class="font-weight-bold">Double-check what you built</summary><div class="mt-2">${pl.screenList.map(row).join('')}</div></details>`
+    return pl.screenList.map(row).join('')
   }
 
-  function playlistsCard(plan) {
-    const cards = plan.playlists
-      .map((pl) => {
-        const id = pl.id
-        const builtOn = pl.screenList.map((n) => `<span class="badge badge-info mr-1">${scr(n)}</span>`).join('')
+  const VIEWS = { edit: 'Edit', build: 'Build', check: 'Check' }
+  function playlistsPage(plan, arg) {
+    if (!plan.playlists.length) return head('Playlists') + '<p>No playlists yet. <a href="#plan">Pick the films first</a>.</p>'
+    const pl = plan.playlists.find((p) => p.id === arg) || plan.playlists.find((p) => worst(readyChecks(p)) !== 'ok') || plan.playlists[0]
+    const pick = plan.playlists
+      .map((p) => {
+        const l = worst(readyChecks(p))
+        return `<a href="#playlists/${esc(encodeURIComponent(p.id))}" class="${p === pl ? 'on' : ''}" ${p === pl ? 'aria-current="true"' : ''}><span class="light light-${l}" title="${LIGHT[l]}"></span><span><b>${esc(p.name)}</b><small>${esc(rangeLabel(p.start, p.end))}, ${p.screenList.map(scr).join(' and ')}</small></span></a>`
+      })
+      .join('')
+    const seg = Object.entries(VIEWS).map(([v, t]) => `<button type="button" class="btn ${state.view === v ? 'btn-primary' : 'btn-outline-primary'}" data-act="view" data-view="${v}" aria-pressed="${state.view === v}">${t}</button>`).join('')
+    return `${head('Playlists', '', `<div class="btn-group ml-auto" role="group" aria-label="What to do">${seg}</div>`)}
+      ${staleHtml()}<div class="pl-pick">${pick}</div>${playlistHtml(plan, pl)}
+      <datalist id="cplList">${knownClips().map((c) => `<option value="${esc(c.cpl)}">`).join('')}</datalist>${saveBar(plan)}`
+  }
+  const LIGHT = { ok: 'Ready', warn: 'Not finished', error: 'Needs fixing' }
+
+  function playlistHtml(plan, pl) {
+        const edit = state.view === 'edit'
         const warns = pl.warnings.filter((w) => w.level !== 'info')
         const checks = readyChecks(pl)
-        const light = worst(checks)
-        const changes = state.view === 'changes'
         const elig = PB.eligibleTrailers(ctx, pl.film)
           .filter((t) => !pl.trailers.some((x) => x.key === t.key))
           .sort((a, b) => (a.releaseDate && a.releaseDate >= pl.start ? 0 : 1) - (b.releaseDate && b.releaseDate >= pl.start ? 0 : 1) || (a.releaseDate || '9').localeCompare(b.releaseDate || '9'))
@@ -707,51 +857,43 @@
               })
               .join('')
             const x =
-              it.kind === 'feature'
+              it.kind === 'feature' || !edit
                 ? ''
-                : ` <span class="x-btn" data-act="dropclip" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-slot="${it.slot}" data-key="${esc(it.trailerKey || it.extraId || '')}" title="Take this out">&#10005;</span>${it.kind === 'trailer' ? swap(it) : ''}`
+                : ` <button type="button" class="x-btn" data-act="dropclip" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-slot="${it.slot}" data-key="${esc(it.trailerKey || it.extraId || '')}" title="Take this out" aria-label="Take out ${esc(it.label)}">&#10005;</button>${it.kind === 'trailer' ? swap(it) : ''}`
             const rowCls = it.kind === 'feature' ? 'table-primary' : it.kind === 'trailer' || it.kind === 'extra' ? '' : 'text-muted'
-            return `<tr class="${rowCls}"${it.kind === 'trailer' ? ` draggable="true" data-drag="${esc(it.trailerKey)}" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"` : ''}><td class="nowrap">${it.kind === 'trailer' ? '<span class="grip" title="Drag to reorder">&#8942;&#8942;</span> ' : ''}${i + 1}</td><td class="mono nowrap">${U.fmtTC(it.tc)}</td>
-              <td>${esc(it.label)}${x}${it.note ? `<div class="small text-muted">${esc(it.note)}</div>` : ''}</td>
+            return `<tr class="${rowCls}"${edit && it.kind === 'trailer' ? ` draggable="true" data-drag="${esc(it.trailerKey)}" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"` : ''}><td class="nowrap">${edit && it.kind === 'trailer' ? '<span class="grip" title="Drag to reorder">&#8942;&#8942;</span> ' : ''}${i + 1}</td><td class="mono nowrap">${U.fmtTC(it.tc)}</td>
+              <td>${esc(it.label)}${x}${it.note && (edit || it.waiting) ? `<div class="small text-muted">${esc(it.note)}</div>` : ''}</td>
               <td class="cpl mono">${it.flight ? `Coke Flight ${esc(it.flight)} ad <span class="text-muted">(GEN or GPG)</span>` : it.cpl ? copyable(it.cpl) : '<span class="text-danger">?</span>'}</td>
               <td class="mono nowrap">${U.fmtHMS(it.runtime)}</td><td>${cues}</td></tr>`
           })
           .join('')
-        return `<details class="card mb-2" data-id="${esc(id)}" ${warns.some((w) => w.level === 'error') ? 'open' : ''}>
-          <summary class="card-header py-2 d-flex flex-wrap align-items-center">
-            <span class="light light-${light} mr-2" title="${{ ok: 'Ready', warn: 'Not finished', error: 'Needs fixing' }[light]}"></span>
-            <span class="font-weight-bold mr-3">${copyable(pl.name)}</span>${pl.draft ? '<span class="badge badge-warning mr-2">DRAFT TIMES</span>' : ''}
-            ${builtOn}
-            <span class="text-muted small ml-2">${esc(rangeLabel(pl.start, pl.end))} · ${pl.rating} · ${pl.framing === 'F200' ? 'F-200' : pl.framing.toLowerCase()} · preshow ${U.fmtHMS(pl.preshowSec)} · ${pl.trailers.length} trailers · total ${U.fmtHMS(pl.totalTC)}</span>
-            ${warns.length ? `<span class="badge badge-${warns.some((w) => w.level === 'error') ? 'danger' : 'warning'} ml-2">${warns.length} note${warns.length > 1 ? 's' : ''}</span>` : ''}
-          </summary>
-          <div class="card-body p-2">
-            <div class="checks border rounded p-2 mb-2">${checks.map((c) => `<div><span class="light light-${c.level}"></span> <b>${c.name}</b> <span class="small">${esc(c.text)}</span></div>`).join('')}</div>
-            ${warns.filter((w) => !w.kind).map((w) => `<div class="small ${w.level === 'error' ? 'text-danger' : 'text-warning'}">&#9888; ${esc(w.text)}</div>`).join('')}
-            ${trailerBanner(pl)}
-            <div class="small text-muted mb-1">Build it on: ${pl.screenList.map((n) => `<a href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">${scr(n)} (${CFG.screens[n].ip})</a>`).join(' and ')}. Click a name to copy it.</div>
-            ${changes ? changesHtml(plan, pl) : ''}
-            <div class="table-responsive ${changes ? 'd-none' : ''}"><table class="table table-sm table-bordered bg-white mb-0">
-              <thead class="thead-light"><tr><th>#</th><th>Starts at</th><th>Clip</th><th>CPL / package name</th><th>Length</th><th>Cues to add</th></tr></thead>
-              <tbody>${rows}</tbody></table></div>
-            ${pl.removed.length ? `<div class="small mt-2">Taken out: ${pl.removed.map((x) => `${esc(x.label)}${x.auto ? ' <span class="text-muted">(short on time)</span>' : ''} <a href="#" data-act="putback" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-slot="${x.slot}">put back</a>`).join(' · ')}</div>` : ''}
-            ${pl.shortOnTime && !pl.trimmed && pl.edited ? `<div class="small mt-2 text-warning">Short on time, but this one is edited by hand so nothing was cut. <a href="#" data-act="trimnow" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">Cut it down for me</a></div>` : ''}
-            ${optHtml ? `<div class="mt-2"><select class="custom-select custom-select-sm w-auto" style="max-width:260px" data-act="addtrailer" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"><option value="">+ add a trailer…</option>${optHtml}</select></div>` : ''}
-            <div class="addclip form-row align-items-end mt-2">
-              <div class="col-md-5 mb-1"><label class="small mb-0">Add any clip (CPL name)</label><input class="form-control form-control-sm" data-x="cpl" list="cplList" placeholder="paste the CPL name or call it whatever"></div>
-              <div class="col-auto mb-1"><label class="small mb-0">Length</label><input class="form-control form-control-sm" data-x="len" style="width:90px" placeholder="0:42"></div>
-              <div class="col-auto mb-1"><label class="small mb-0">Where</label><select class="custom-select custom-select-sm" data-x="where">${Object.keys(PB.EXTRA_SPOTS).map((k) => `<option value="${k}" ${k === 'after_feature' ? 'selected' : ''}>${PB.EXTRA_SPOTS[k]}</option>`).join('')}</select></div>
-              <div class="col-auto mb-1"><button type="button" class="btn btn-sm btn-outline-primary" data-act="addclip" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">+ Add</button></div>
-              <div class="col-12 small text-danger" data-x="err"></div>
-              <div class="col-12 small text-muted">Drag a trailer by the dots to move it. Swaps and deletes only change this SV week. Added clips go on every playlist of this film in this run and count at their length with no reframe pause, so use the same format as what plays around them.</div>
-            </div>
-            ${doubleCheckHtml(pl)}
-          </div></details>`
-      })
-      .join('')
-    return `<div class="card mb-3"><div class="card-body"><div class="section-title mb-2">3. Build these playlists <small class="text-muted font-weight-normal">(in Playback &gt; Edit, top to bottom)</small>
-      <span class="btn-group btn-group-sm ml-3">${[['full', 'Full list'], ['changes', 'What changed']].map(([v, t]) => `<button type="button" class="btn ${state.view === v ? 'btn-primary' : 'btn-outline-primary'}" data-act="view" data-view="${v}">${t}</button>`).join('')}</span></div>${cards}
-      <datalist id="cplList">${knownClips().map((c) => `<option value="${esc(c.cpl)}">`).join('')}</datalist></div></div>`
+        const table = `<div class="table-responsive"><table class="table table-sm table-bordered mb-0">
+          <thead class="thead-light"><tr><th>#</th><th>Starts at</th><th>Clip</th><th>CPL name</th><th>Length</th><th>Cues to add</th></tr></thead><tbody>${rows}</tbody></table></div>`
+        const top = `<div class="pl-head"><h2>${copyable(pl.name)}</h2>${pl.draft ? '<span class="badge badge-warning">Draft times</span>' : ''}</div>
+          <div class="facts"><span>Total <b class="mono">${U.fmtHMS(pl.totalTC)}</b></span><span>Preshow <b class="mono">${U.fmtHMS(pl.preshowSec)}</b></span><span><b>${pl.trailers.length}</b> trailers</span><span>${pl.rating}, ${pl.framing === 'F200' ? 'F-200' : pl.framing.toLowerCase()}</span>
+          <span>Build it on ${pl.screenList.map((n) => `<a href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">${scr(n)}</a>`).join(' and ')}</span></div>`
+        if (state.view === 'build') {
+          const sub = [['changes', 'Only what changed'], ['full', 'Full list']].map(([v, t]) => `<label class="mr-3 mb-0"><input type="radio" name="bv" data-act="buildview" value="${v}" ${state.buildView === v ? 'checked' : ''}> ${t}</label>`).join('')
+          return `${top}<div class="mb-3">${sub}<span class="text-muted">Click any name to copy it.</span></div>${state.buildView === 'changes' ? changesHtml(plan, pl) : table}`
+        }
+        if (state.view === 'check')
+          return `${top}<div class="checks">${checks.map((c) => `<div><span class="light light-${c.level}"></span> <b>${c.name}</b> ${esc(c.text)}</div>`).join('')}</div>
+            <h2 class="mb-2">Compare with GDC</h2>${doubleCheckHtml(pl)}`
+        return `${top}
+          ${warns.filter((w) => w.kind !== 'keys').map((w) => `<div class="${w.level === 'error' ? 'text-danger' : 'text-warning'}">${esc(w.text)}</div>`).join('')}
+          ${trailerBanner(pl)}
+          ${pl.shortOnTime && !pl.trimmed && pl.edited ? `<div class="mb-2 text-warning">Short on time, but this one is edited by hand so nothing was cut. <a href="#" data-act="trimnow" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">Cut it down for me</a></div>` : ''}
+          <div class="mt-2">${table}</div>
+          ${pl.removed.length ? `<div class="mt-2">Taken out: ${pl.removed.map((x) => `${esc(x.label)}${x.auto ? ' <span class="text-muted">(short on time)</span>' : ''} <a href="#" data-act="putback" data-film="${pl.film.id}" data-pl="${esc(pl.id)}" data-slot="${x.slot}">put back</a>`).join(', ')}</div>` : ''}
+          <div class="addbox"><div class="addclip form-row align-items-end">
+            ${optHtml ? `<div class="col-md-3 mb-2"><label class="small mb-0" for="addT">Add a trailer</label><select id="addT" class="custom-select custom-select-sm" data-act="addtrailer" data-film="${pl.film.id}" data-pl="${esc(pl.id)}"><option value="">Pick one…</option>${optHtml}</select></div>` : ''}
+            <div class="col-md-4 mb-2"><label class="small mb-0">Add any other clip</label><input class="form-control form-control-sm" data-x="cpl" list="cplList" placeholder="CPL name"></div>
+            <div class="col-auto mb-2"><label class="small mb-0">Length</label><input class="form-control form-control-sm" data-x="len" style="width:80px" placeholder="0:42"></div>
+            <div class="col-auto mb-2"><label class="small mb-0">Where</label><select class="custom-select custom-select-sm" data-x="where">${Object.keys(PB.EXTRA_SPOTS).map((k) => `<option value="${k}" ${k === 'after_feature' ? 'selected' : ''}>${PB.EXTRA_SPOTS[k]}</option>`).join('')}</select></div>
+            <div class="col-auto mb-2"><button type="button" class="btn btn-sm btn-outline-primary" data-act="addclip" data-film="${pl.film.id}" data-pl="${esc(pl.id)}">Add clip</button></div>
+            <div class="col-12 text-danger" data-x="err"></div>
+          </div>
+          <p class="small text-muted mb-0" style="max-width:80ch">Drag a trailer by the dots to move it. Swaps and deletes only change this SV week. A clip you add goes on every playlist of this film in this run, and counts with no reframe pause, so use the same format as what plays around it.</p></div>`
   }
 
   /* ---- 4. schedule */
@@ -777,15 +919,17 @@
               <td class="${e.pl.draft ? 'status-tight' : v.ok ? 'status-ok' : 'status-bad'}">${e.pl.draft ? 'DRAFT, waiting on SV ads' : v.ok ? '&#10003; OK' : '&#10007; ' + esc(v.msg)}</td></tr>`
           })
           .join('')
-        return `<div class="mb-3"><div class="font-weight-bold mb-1">${scr(n)} <a class="small font-weight-normal" href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">open GDC page</a></div>
-          <div class="table-responsive"><table class="table table-sm table-bordered bg-white mb-0">
+        return `<div class="block"><h2>${scr(n)} <a class="small font-weight-normal ml-2" href="http://${CFG.screens[n].ip}" target="_blank" rel="noopener">Open GDC</a></h2>
+          <div class="table-responsive"><table class="table table-sm table-bordered mb-0">
           <thead class="thead-light"><tr><th>Show (playlist)</th><th>Start date</th><th>Start time (24h)</th><th>Repeat on next</th><th>Posted showtime</th><th>Feature starts</th><th>Feature ends</th><th>Show ends</th><th>Check</th></tr></thead>
           <tbody>${rows}</tbody></table></div></div>`
       })
       .join('')
-    return `<div class="card mb-3"><div class="card-body"><div class="section-title mb-1">4. Schedule it <small class="text-muted font-weight-normal">(Playback &gt; Schedule &gt; New. Repeat More, "Everyday")</small>
-      <button type="button" class="btn btn-sm btn-outline-primary ml-3" data-act="print">&#128424; Print booth sheet</button></div>
-      <div class="small text-muted mb-2">Set the seconds exactly as shown. Then check the week view once everything's in.</div>${groups}</div></div>`
+    return groups
+  }
+  function schedulePage(plan) {
+    return `${head('Schedule', 'In GDC: Playback, Schedule, New. Use Repeat More with Everyday, and set the seconds exactly as shown.', plan.schedule.length ? '<button type="button" class="btn btn-outline-primary ml-auto" data-act="print">Print booth sheet</button>' : '')}
+      ${plan.schedule.length ? scheduleCard(plan) : '<p>Nothing to schedule yet. <a href="#plan">Pick the films first</a>.</p>'}${calcCard()}${saveBar(plan)}`
   }
 
   // Paper copy for the booth: the schedule first, then every playlist top to bottom. Only shows up when printing.
@@ -868,14 +1012,14 @@
     eye.observe(document.body, { childList: true, subtree: true })
   }
 
-  function ingestCard() {
+  function ingestPage() {
     const lists = [1, 2]
       .map((n) => {
         const list = ctx.ingest.filter((x) => !x.on.includes(n))
-        if (!list.length) return `<div class="col-lg-6 mb-3"><b>${scr(n)}</b><div class="small status-ok">Nothing to ingest</div></div>`
-        return `<div class="col-lg-6 mb-3"><b>${scr(n)}</b> <span class="small text-muted">${list.length} to ingest</span>
+        if (!list.length) return `<div class="col-lg-6 mb-3"><h2>${scr(n)}</h2><div class="status-ok">Nothing to ingest</div></div>`
+        return `<div class="col-lg-6 mb-3"><h2 class="d-inline">${scr(n)}</h2> <span class="text-muted">${list.length} to ingest</span>
           <span class="btn btn-sm btn-outline-primary ml-2 copy-btn" data-copy="${esc(list.map((x) => x.cpl).join(' '))}">Copy list</span>
-          <ol class="small pl-4 mt-1 mb-0">${list.map((x) => `<li>${esc(x.title)}${x.on.length ? ` <span class="text-muted">(already on ${scr(x.on[0])})</span>` : ''}${x.notes ? ` <span class="text-muted">${esc(x.notes)}</span>` : ''}<div class="cpl mono">${copyable(x.cpl)}</div></li>`).join('')}</ol></div>`
+          <ol class="pl-4 mt-2 mb-0">${list.map((x) => `<li>${esc(x.title)}${x.on.length ? ` <span class="text-muted">(already on ${scr(x.on[0])})</span>` : ''}${x.notes ? ` <span class="text-muted">${esc(x.notes)}</span>` : ''}<div class="cpl mono">${copyable(x.cpl)}</div></li>`).join('')}</ol></div>`
       })
       .join('')
     const keys = [1, 2]
@@ -887,11 +1031,11 @@
           <span class="small text-muted ml-2">${k ? 'last pasted ' + new Date(k.at).toLocaleString([], { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'never pasted'}</span></div>`
       })
       .join('')
-    return `<details class="card mb-3" data-id="ingest"><summary class="card-header py-2"><span class="section-title">5. Ingest and keys</span> <small class="text-muted">(${ctx.ingest.length} trailer files to ingest)</small></summary>
-      <div class="card-body"><div class="row">${lists}</div>
-      <div class="small mb-3"><b>Skip the folder hunt:</b> drag <a class="btn btn-sm btn-warning" style="color:#212529" href="javascript:${esc(encodeURIComponent('(' + gdcFilter.toString() + ')()'))}" data-act="bookmark">GDC folder filter</a> to your bookmarks bar once.
-        Then on GDC open the QNAP source and the trailer folder, click the bookmark and paste the copied list. Every other folder disappears from your screen. It only hides names in your browser, it doesn't click or load anything.</div>
-      <div class="font-weight-bold">Keys that are really on the projector</div><div class="row">${keys}</div></div></details>`
+    return `${head('Ingest and keys')}
+      <div class="row block">${lists}</div>
+      <div class="block"><h2>Skip the folder hunt</h2><p style="max-width:75ch">Drag <a class="btn btn-sm btn-primary" href="javascript:${esc(encodeURIComponent('(' + gdcFilter.toString() + ')()'))}" data-act="bookmark">GDC folder filter</a> to your bookmarks bar once.
+        On GDC, open the QNAP source and the trailer folder, click the bookmark and paste the copied list. Every other folder disappears from your screen. It only hides names in your browser, it doesn't click or load anything.</p></div>
+      <div class="block"><h2>Keys that are really on the projector</h2><div class="row">${keys}</div></div>`
   }
 
   function dataNotes() {
@@ -959,7 +1103,7 @@
     const el = ev.target.closest('[data-act]')
     if (!el) return
     const act = el.dataset.act
-    if (['feature', 'start', 'end', 'rating', 'slottime', 'swap', 'addtrailer', 'base'].includes(act)) return // handled on change
+    if (['feature', 'start', 'end', 'rating', 'slottime', 'swap', 'addtrailer', 'base', 'buildview'].includes(act)) return // handled on change
     ev.preventDefault()
     if (act === 'save') return savePlan()
     if (act === 'print') return printSheet()
@@ -1066,6 +1210,7 @@
       syncDates(f)
     } else if (act === 'rating' && f) f.ratingOverride = el.value
     else if (act === 'base') baseOf[el.dataset.pl] = el.value
+    else if (act === 'buildview') state.buildView = el.value
     else if (act === 'swap' && f && el.value) {
       lockWeek(f, el.dataset.pl, playlistKeys(el.dataset.pl).map((k) => (k === el.dataset.key ? el.value : k)))
     } else if (act === 'addtrailer' && f && el.value) {
@@ -1174,5 +1319,7 @@
     document.body.removeChild(ta)
   }
 
+  paint()
+  PBAdmin.check()
   load(false)
 })()
