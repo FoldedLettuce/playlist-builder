@@ -1233,7 +1233,8 @@
    *   3                       its number, sometimes stuck to the times and the badges: [..]44KCC is number 4 with 4K and CC
    *   4KCC                    badges, only on some clips
    *   KO60-FLT12-GEN_ADV_...  the name, GDC may cut a long one off with dots
-   *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist and [frames]
+   *   Cue:00:14:12[008] Coke  one line per cue, time in the playlist. The number in brackets is part of that same
+   *                           second, but not always frames (638 was seen), so it is not used
    * Line breaks are not needed. Returns [] when there are no timecodes in the text.
    */
   function readGdc(text, known) {
@@ -1242,8 +1243,8 @@
     return spans.map((m, i) => {
       const body = text.slice(m.index + m[0].length, i + 1 < spans.length ? spans[i + 1].index : undefined)
       const cues = []
-      const rest = body.replace(/Cue:\s*(\d+:\d\d:\d\d)(?:\s*\[(\d+)\])?[ \t]*([^\r\n[]*?)[ \t]*(?=Cue:|[\r\n]|$)/g, (_, at, frames, label) => {
-        cues.push({ label: label.trim(), at: parseDur(at) + (Number(frames) || 0) / 24 })
+      const rest = body.replace(/Cue:\s*(\d+:\d\d:\d\d)(?:\s*\[\d+\])?[ \t]*([^\r\n[]*?)[ \t]*(?=Cue:|[\r\n]|$)/g, (_, at, label) => {
+        cues.push({ label: label.trim(), at: parseDur(at) })
         return '\n'
       })
       // the number is on its own, stuck to the badges, or stuck to the name (then it has to be the one that belongs here)
