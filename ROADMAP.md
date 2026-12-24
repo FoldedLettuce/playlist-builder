@@ -11,7 +11,7 @@
 
 - Pick and swap trailers on a playlist, held-over films default to the earlier run's trailers, cross promo, Thursday end default, manual playlist calculator, 30 minute preshow target
 - Take out or add any clip on a playlist, deletes stay deleted, automatic cuts when the turnaround is short
-- Closed days, ready light, double-check (type the length, or paste the playlist to check clips, order, lengths and cues), installed key check, what changed view, week timeline, drag to reorder, undo
+- Closed days, ready light, double-check (type the length, or paste the playlist to check clips, order, lengths and cues), party playlists, installed key check, what changed view, week timeline, drag to reorder, undo
 - Shared draft, replacing a saved plan, out of date alerts, sheet age, per projector content check, ingest list with the GDC folder filter
 - ShowKeeper: Tonight, Plan, and one page per projector with its jobs from top to bottom. Admin pages after a login
 - The sheet only needs Printout and (hidden) Currently Downloaded

@@ -630,6 +630,50 @@
     }
   }
 
+  /**
+   * The backup playlist of a film: "PARTY Title". No ads and no trailers, so staff can load it fast when something goes wrong.
+   * Everything is in the film's own framing from the first second, so a Flat film opens with Show Start - Flat here and needs
+   * no Projector Flat cue. An F-200 film switches on the film itself. It is on both screens, whichever one the film plays on.
+   */
+  function partyPlaylist(ctx, cfg, runs, schedule) {
+    const film = runs[0]
+    const start = runs.map((f) => f.start).sort()[0]
+    const end = runs.map((f) => f.end).sort().slice(-1)[0]
+    const scope = film.framing === 'SCOPE'
+    const warnings = []
+    const ad = (role) => findAd(ctx, role, start, film.rating, scope ? 'SCOPE' : 'FLAT', film.title).ad
+    const pre = ad('PRESHOW')
+    const card = ad('RATING_CARD')
+    const word = scope ? 'scope' : 'flat'
+    if (!pre) warnings.push({ level: 'warn', text: `No PRESHOW row in the sheet, assumed ${cfg.defaultPreshowSec}s` })
+    if (!card) warnings.push({ level: 'warn', text: `No ${film.rating} RATING_CARD row in the sheet, assumed ${cfg.defaultRatingCardSec}s` })
+    const cue = (label, at) => ({ label, at: at || 0, pause: /^Projector /.test(label) ? cfg.pauseSec : 0 })
+    const feat = film.feature
+    const items = [
+      { kind: 'black', slot: 'black_start', label: 'Black MOS 1min', cpl: cfg.names.blackStart, runtime: cfg.blackStartSec, cues: [cue(`Show Start - ${scope ? 'Scope' : 'Flat'}`)] },
+      { kind: 'preshow', slot: 'preshow', label: 'DeSimone PreShow', cpl: pre ? pre.cpl : `(DeSimone PreShow ${word})`, runtime: pre ? pre.runtime : cfg.defaultPreshowSec, cues: [cue('Feature')] },
+      { kind: 'card', slot: 'card', label: `Rating card ${film.rating}`, cpl: card ? card.cpl : `(${film.rating} rating card ${word})`, runtime: card ? card.runtime : cfg.defaultRatingCardSec, cues: [] },
+      { kind: 'feature', slot: 'feature', label: film.title, cpl: feat.cpl, runtime: feat.runtime, cues: film.framing === 'F200' ? [cue('Projector F-200')] : [] },
+      { kind: 'black', slot: 'black_end', label: 'Black MOS 5sec', cpl: cfg.names.blackEnd, runtime: cfg.blackEndSec, cues: [cue('Show End')] },
+    ]
+    if (feat.ffec != null && feat.ffec < feat.runtime) items[3].cues.push(cue('Credits', feat.ffec))
+    else warnings.push({ level: 'warn', text: 'No FFEC marker time for the feature, so the Credits cue cannot be placed' })
+    items.forEach((it) => (it.note = ''))
+    const totalTC = items.reduce((s, i) => s + i.runtime, 0)
+    const pauses = items.reduce((s, i) => s + i.cues.reduce((x, c) => x + c.pause, 0), 0)
+    // what would stop it from playing on a screen, from the first to the last show of the run
+    const shows = schedule.filter((e) => runs.includes(e.pl.film))
+    const from = shows.map((e) => stamp(e.startDate, e.featureStartSec)).sort()[0]
+    const to = shows.map((e) => stamp(e.endDate, Math.ceil(e.featureEndSec))).sort().slice(-1)[0]
+    const issues = {}
+    for (const n of [1, 2]) {
+      const miss = items.filter((it) => ((c) => c && c.on && !c.on.includes(n))(ctx.clips.get(it.cpl)))
+      const key = shows.length ? keyIssue(ctx, cfg, feat.cpl, n, from, to) : ''
+      issues[n] = (miss.length ? [`Not on ${cfg.screens[n].name} yet: ${miss.map((it) => it.label).join(', ')}`] : []).concat(key ? [`${key}. Without it this playlist will not play here`] : [])
+    }
+    return { party: true, id: `party|${feat.cpl}`, name: `PARTY ${film.title}`, title: film.title, film, start, end, items, warnings, issues, trailers: [], removed: [], screenList: [1, 2], draft: false, totalTC, totalWall: totalTC + pauses }
+  }
+
   function buildSegmentPlaylist(ctx, cfg, film, seg) {
     const [lo, hi] = cfg.trailerRange
     const ideal = cfg.preshowIdealMin * 60
@@ -986,7 +1030,10 @@
     for (const pl of playlists) pl.screenList = [...pl.screens].sort()
     checkContent(ctx, cfg, playlists, flag)
     flags.sort((a, b) => ({ error: 0, warn: 1, info: 2 })[a.level] - ({ error: 0, warn: 1, info: 2 })[b.level])
-    return { cfg, films, playlists, schedule: entries, theater, flags, closed: [...closed].sort() }
+    const byFeature = new Map()
+    for (const f of films) byFeature.set(f.feature.cpl, (byFeature.get(f.feature.cpl) || []).concat(f))
+    const parties = [...byFeature.values()].map((runs) => partyPlaylist(ctx, cfg, runs, entries))
+    return { cfg, films, playlists, parties, schedule: entries, theater, flags, closed: [...closed].sort() }
   }
 
   /** Theatre assignment for one day. Mutates show.screen / gapBefore / status. */

@@ -470,10 +470,28 @@
     if (file.length) return { level: 'error', key, text: esc(file[0].text) }
     return { level: '', key, text: ctx.kdmListed ? `The key file covers the run through ${dayLabel(last)}. Make sure it is loaded, then tick it.` : 'The script has not sent a key list yet, so check this one on the projector.' }
   }
+  // A party playlist is not deleted between weeks, so a held over film most likely still has it.
+  // Only when it is the same version of the film, going by the saved weeks.
+  function partyFromBefore(pl) {
+    const before = recent.filter((p) => U.normTitle(p.title) === U.normTitle(pl.title) && p.start < pl.start && p.end < pl.start && U.daysBetween(p.end, pl.start) <= 7)
+    if (!before.length) return ''
+    return before.some((p) => (p.items || []).some((i) => i.kind === 'feature' && i.cpl === pl.film.feature.cpl)) ? 'same' : 'other'
+  }
+  function partyJob(pl, n) {
+    const t = doubleChecked(pl, n)
+    const held = partyFromBefore(pl) === 'same'
+    const issue = pl.issues[n].length
+    return {
+      id: pl.id, pl, group: 'Party playlists', name: pl.name,
+      level: t ? (t.ok ? (issue ? 'warn' : 'ok') : 'error') : held || issue ? 'warn' : '',
+      done: !!(t && t.ok) || (!t && held),
+      text: issue ? pl.issues[n][0].split(/[:,(]/)[0].trim() : held && !t ? 'Should still be there from last week' : 'Backup, no ads',
+    }
+  }
   function jobsFor(plan, n) {
     const left = ctx.ingest.filter((x) => !x.on.includes(n))
     const mine = plan.playlists.filter((p) => p.screenList.includes(n))
-    const used = new Set(mine.flatMap((p) => p.items.map((i) => i.cpl)))
+    const used = new Set(mine.concat(plan.parties).flatMap((p) => p.items.map((i) => i.cpl)))
     const now = left.filter((x) => used.has(x.cpl)).length
     const keys = featuresOn(plan, n).map((f) => keyRow(f, n))
     const shows = plan.schedule.filter((e) => e.screen === n)
@@ -486,15 +504,17 @@
         const t = doubleChecked(pl, n)
         return { id: pl.id, pl, group: 'Build playlists', name: pl.name, level: pl.draft ? 'warn' : !t ? '' : t.ok ? 'ok' : 'error', text: pl.draft ? 'Draft, waiting on SV ads' : rangeLabel(pl.start, pl.end) }
       }),
+      ...plan.parties.map((pl) => partyJob(pl, n)),
       { id: 'schedule', group: 'Put on the schedule', name: 'Schedule', level: shows.some((e) => !e.verify.ok) ? 'error' : entered === shows.length ? 'ok' : '', text: entered ? `${entered} of ${shows.length} entered` : `${shows.length} start time${shows.length === 1 ? '' : 's'}` },
     ]
     jobs.forEach((j) => (j.done = j.done || j.level === 'ok'))
-    return jobs
+    // nothing plays here this week, the backups still go on
+    return mine.length ? jobs : jobs.filter((j) => j.id !== 'keys' && j.id !== 'schedule')
   }
 
   /* ---- cinema 1 and 2 */
   function cinemaPage(plan, n, arg) {
-    if (!plan.playlists.some((p) => p.screenList.includes(n))) return `<div class="empty"><h1>Nothing plays in ${scr(n)}</h1><p>Pick the films and showtimes first.</p><a class="btn btn-primary" href="#plan">Go to Plan</a></div>`
+    if (!plan.playlists.length) return `<div class="empty"><h1>Nothing is planned yet</h1><p>Pick the films and showtimes first.</p><a class="btn btn-primary" href="#plan">Go to Plan</a></div>`
     const jobs = jobsFor(plan, n)
     const job = jobs.find((j) => j.id === arg) || jobs.find((j) => !j.done) || jobs.find((j) => j.pl)
     if (job.id !== arg) {
@@ -516,7 +536,7 @@
     const other = 3 - n
     const next = nx
       ? { href: go('cinema' + n, nx.id), text: nx.name }
-      : plan.playlists.some((p) => p.screenList.includes(other)) && jobsFor(plan, other).some((j) => !j.done)
+      : jobsFor(plan, other).some((j) => !j.done)
         ? { href: '#cinema' + other, text: scr(other) }
         : { href: '#tonight', text: 'Tonight' }
     const nextBtn = (cls, word) => `<a class="btn ${cls || 'btn-primary'} next" href="${esc(next.href)}">${word || `Next: ${esc(next.text)}`}</a>`
@@ -559,7 +579,7 @@
   function buildJob(plan, pl, n, nextBtn) {
     const t = doubleChecked(pl, n)
     const id = checkKey(pl, n)
-    const list = bases(plan, pl)
+    const list = pl.party ? [] : bases(plan, pl)
     const base = list.find((b) => b.id === baseOf[pl.id]) || list[0]
     const diff = base && PB.diffPlaylists(base.items, pl.items)
     // opens on whichever is less work, or on the whole list when the length is off, so the missing clip shows
@@ -568,11 +588,17 @@
     const warns = pl.warnings.filter((w) => w.level !== 'info' && w.kind !== 'keys')
     const stale = staleRows().filter((x) => x.name === pl.name)
     const out = pasteOut[id]
-    return `<div class="head"><h1>${esc(pl.name)} ${copyBtn(pl.name, 'Copy name')}</h1><div class="acts">${seg}<a class="btn btn-outline-secondary" href="${esc(go('edit', pl.id))}">Edit</a>${gdc(n)}</div></div>
-      ${stale.map((x) => `<div class="text-danger">Saved version: ${esc(x.text)}</div>`).join('')}${warns.map((w) => `<div class="${w.level === 'error' ? 'text-danger' : 'text-warning'}">${esc(w.text)}</div>`).join('')}
+    return `<div class="head"><h1>${esc(pl.name)} ${copyBtn(pl.name, 'Copy name')}</h1><div class="acts">${seg}${pl.party ? '' : `<a class="btn btn-outline-secondary" href="${esc(go('edit', pl.id))}">Edit</a>`}${gdc(n)}</div></div>
+      ${pl.party ? partyHtml(pl, n, t) : ''}${stale.map((x) => `<div class="text-danger">Saved version: ${esc(x.text)}</div>`).join('')}${warns.map((w) => `<div class="${w.level === 'error' ? 'text-danger' : 'text-warning'}">${esc(w.text)}</div>`).join('')}
       ${foundHtml(t)}${view === 'changes' ? changesHtml(pl, id, list, base, diff) : fullList(pl, id, t)}
       ${foot(`<label class="mb-0" for="total">GDC total should be <b class="big">${U.fmtHMS(pl.totalTC)}</b></label><input type="text" class="form-control" id="total" data-total data-pl="${esc(pl.id)}" data-scr="${n}" autocomplete="off" placeholder="Paste the playlist, or type its total" title="In the GDC playlist editor highlight the whole playlist, times included, copy it, and press Ctrl+V anywhere on this page" value="${esc((t && t.val) || '')}">
         <span id="totalMsg" role="status" class="${out ? '' : t ? (t.ok ? 'text-success' : 'text-danger') : ''}">${out || (t ? esc(t.problems ? (t.problems.length === 1 ? '1 thing to fix' : t.problems.length + ' things to fix') : t.text) : '')}</span>${nextBtn(t && !t.ok ? 'btn-outline-secondary' : '', t && !t.ok ? 'Skip for now' : '')}`)}`
+  }
+  const partyHtml = (pl, n, t) => {
+    const before = t && t.ok ? '' : partyFromBefore(pl)
+    return `<p class="soft mb-2">A short backup to load if something goes wrong. No ads, and it doesn't go on the schedule.</p>
+      ${before === 'same' ? '<p class="text-warning mb-2">This film also played last week, so it should still be on GDC. Paste it below to make sure.</p>' : before === 'other' ? '<p class="text-warning mb-2">Last week used another version of this film, so an old PARTY playlist has to be fixed or built again.</p>' : ''}
+      ${pl.issues[n].map((x) => `<p class="text-warning mb-2">${esc(x)}</p>`).join('')}`
   }
   // what a pasted playlist turned up, above the list
   const foundHtml = (t) =>
@@ -707,7 +733,7 @@
       : [
           todo('ok', 'Films picked', esc(plan.films.map((f) => f.title).join(', ')), '#plan'),
           todo(saved.level === 'ok' ? 'ok' : '', 'Save the week', saved.text, '#plan'),
-          ...[1, 2].filter((n) => pls.some((p) => p.screenList.includes(n))).map((n) => {
+          ...[1, 2].map((n) => {
             const jobs = jobsFor(plan, n)
             const open = jobs.filter((j) => !j.done)
             return todo(open.some((j) => j.level === 'error') ? 'error' : open.length ? '' : 'ok', `Set up ${scr(n)}`, open.length ? `${jobs.length - open.length} of ${jobs.length} done. Next: ${esc(open[0].name)}` : 'All done', '#cinema' + n)
@@ -738,7 +764,7 @@
       ${staleHtml()}${filmsCard()}${daysStrip()}${flagsHtml(plan)}
       ${plan.theater.length ? daysHtml(plan) : '<p class="soft mt-4">Pick a feature and the day shows up here.</p>'}
       ${rulesHtml()}${dataNotes()}${saveBar(plan)}</div>
-      <aside><h2>Playlists you'll build</h2>${plan.playlists.map((pl) => planPlaylist(plan, pl)).join('') || '<p class="soft">None yet.</p>'}</aside></div>`
+      <aside><h2>Playlists you'll build</h2>${plan.playlists.map((pl) => planPlaylist(plan, pl)).join('') || '<p class="soft">None yet.</p>'}${plan.parties.length ? `<div class="plp"><b>Party playlists</b><div class="soft sm">A backup of every film, on both screens</div><div class="sm mt-1">${plan.parties.map((p) => esc(p.name)).join('<br>')}</div></div>` : ''}</aside></div>`
   }
   function planPlaylist(plan, pl) {
     const warns = pl.warnings.filter((w) => w.level !== 'info')
@@ -1130,7 +1156,7 @@
     const pl = lastPlan && lastPlan.playlists.find((p) => p.id === plId)
     return pl ? pl.trailers.map((t) => t.key) : []
   }
-  const playlistOf = (id) => lastPlan.playlists.find((p) => p.id === id)
+  const playlistOf = (id) => lastPlan.playlists.concat(lastPlan.parties).find((p) => p.id === id)
   // Any edit locks that SV week in exactly as it looks right now, so nothing gets refilled or cut behind your back.
   // An empty list stays empty.
   function lockWeek(f, plId, keys) {
@@ -1378,7 +1404,7 @@
     delete pasteOut[id]
     if (!p.ok) {
       // the right text for another playlist is easy to do with two tabs open
-      const twin = lastPlan.playlists.find((x) => x !== pl && x.screenList.includes(n) && ((r) => r.ok && r.timed)(PB.checkPaste(x, text, known)))
+      const twin = lastPlan.playlists.concat(lastPlan.parties).find((x) => x !== pl && x.screenList.includes(n) && ((r) => r.ok && r.timed)(PB.checkPaste(x, text, known)))
       if (twin) return (pasteOut[id] = `<span class="text-danger">That is ${esc(twin.name)}, not this one</span>`), paint()
       if (p.unreadable) return (pasteOut[id] = `<span class="text-danger">${esc(p.problems[0])}</span>`), paint()
     }

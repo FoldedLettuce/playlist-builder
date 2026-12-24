@@ -764,6 +764,40 @@ test('paste check: every kind of mistake in the real GDC text is named', () => {
   assert.ok(look(() => '[00:00:00 - 00:01:00]\n1\nBlack MOS 1min\n[00:01:00 - 02:00:00]\n2\nOther').unreadable)
 })
 
+test('party playlists: one short backup per film, on both screens, in the framing of the film', () => {
+  const films = ['LONG_FTR', 'FLAT_FTR', 'F200_FTR'].map((k, i) => ({ id: 'f' + i, featureKey: k, start: '2026-11-23', end: '2026-11-25', slots: [['S1', 'S2', 'S3'][i]] }))
+  const plan = PB.buildPlan(PB.loadData(synth()), { films: films.concat({ id: 'again', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S4'] }) })
+  assert.equal(plan.parties.length, 3, 'a film that is in the plan twice gets one')
+  const [scope, flat, f200] = plan.parties
+  const cues = (p) => p.items.map((i) => i.cues.map((c) => c.label).join('+'))
+  assert.match(scope.name, /^PARTY /)
+  assert.deepEqual(scope.screenList, [1, 2])
+  assert.deepEqual(scope.items.map((i) => i.slot), ['black_start', 'preshow', 'card', 'feature', 'black_end'])
+  assert.deepEqual(cues(scope), ['Show Start - Scope', 'Feature', '', 'Credits', 'Show End'])
+  assert.deepEqual(cues(flat), ['Show Start - Flat', 'Feature', '', 'Credits', 'Show End'])
+  assert.deepEqual(cues(f200), ['Show Start - Flat', 'Feature', '', 'Projector F-200+Credits', 'Show End'])
+  assert.equal(scope.totalTC, scope.items.reduce((s, i) => s + i.runtime, 0))
+  assert.equal(f200.totalWall - f200.totalTC, 10)
+  assert.ok(!plan.playlists.some((p) => p.party) && !plan.schedule.some((e) => e.pl.party), 'never scheduled')
+  assert.ok(!JSON.stringify(PB.summarize(plan)).includes('PARTY'), 'never in a saved week')
+})
+test('party playlists: says so when the other screen has no key', () => {
+  const kdm = (cpl, notes) => row({ role: 'KDM', cpl_name: cpl, start_date: '2026-11-01 00:00', end_date: '2026-12-30 23:59', notes })
+  const rows = synth().concat(row({ role: 'KDM', cpl_name: '(key list)' }), kdm('LONG_FTR', 'B15262'))
+  const plan = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] })
+  assert.deepEqual(plan.parties[0].issues[1], [])
+  assert.match(plan.parties[0].issues[2][0], /No key for Cinema 2/)
+  assert.ok(!plan.flags.some((f) => /Cinema 2/.test(f.text)), 'the backup never raises a flag for the week')
+})
+test('party playlists: the real PARTY Doomsday from the theatre passes the paste check', () => {
+  const d = doomsday().items
+  const pl = { items: [d[0], Object.assign({}, d[6], { runtime: 31.6 }), Object.assign({}, d[7], { runtime: 5.6 }), d[8], d[10]] }
+  const text = `[00:00:00 - 00:01:00]\n1\nBlack MOS 1min\nCue:00:00:00[000] Show Start - Scope\n[00:01:00 - 00:01:31]\n2\nDeSimone_PreShow_2024_scope_dcp\nCue:00:01:00[000] Feature\n[00:01:31 - 00:01:37]\n3\nPG-13_RTG_S_EN-XX_2K_20251001\n[00:01:37 - 02:31:13]\n4\n4KCC\nAvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV\nCue:02:18:43[001] Credits\n[02:31:13 - 02:31:18]\n5\nBlack MOS 5sec\nCue:02:31:13[021] Show End`
+  const r = PB.checkPaste(pl, text, [])
+  assert.deepEqual(r.problems, [])
+  assert.equal(r.cues, 4)
+})
+
 test('either Coke spot of the flight passes the paste check', () => {
   const rows = synth().map((x) => (x.role === 'COKE' ? Object.assign({}, x, { cpl_name: `KO60-FLT12-GEN_ADV_${x.format[0]}_X` }) : x))
   const pl = PB.buildPlan(PB.loadData(rows), { films: [{ id: 'a', featureKey: 'LONG_FTR', start: '2026-11-23', end: '2026-11-25', slots: ['S1'] }] }).playlists[0]
