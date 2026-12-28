@@ -58,7 +58,7 @@ GDC_LEVEL = "User"
 GDC_TIMEOUT = 2.0
 GDC_INSECURE = False
 GDC_LOG_LINES = 40
-GDC_HOURS = ""              # "" = any time. "14-23" = only read between 2pm and 11pm local (keeps it quiet when dark)
+GDC_HOURS = ""              # "" = full cadence any time. "14-23" = full cadence 2pm-11pm local, and about once an hour outside it (never fully off, so late-night remote work still gets picked up)
 
 
 # The ONLY GET paths this reader is ever allowed to request. Nothing else, ever.
@@ -151,10 +151,8 @@ def _now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def should_run(now=None):
-    """True unless GDC_HOURS is set and the local time is outside that window.
-    GDC_HOURS is 'START-END' in 24h local hours, e.g. '14-23'. A window that wraps midnight
-    (e.g. '22-2') is supported. Empty means always run."""
+def _in_window(h):
+    """Is hour h inside GDC_HOURS? Empty window means always."""
     win = (GDC_HOURS or "").strip()
     if not win or "-" not in win:
         return True
@@ -162,12 +160,21 @@ def should_run(now=None):
         start, end = (int(x) for x in win.split("-", 1))
     except ValueError:
         return True
-    h = (now or datetime.now()).hour
     if start == end:
         return True
     if start < end:
         return start <= h < end
     return h >= start or h < end  # wraps past midnight
+
+
+def should_run(now=None):
+    """Whether THIS run should read. Inside GDC_HOURS it reads every time (full cadence). Outside it,
+    it still reads but only about once an hour (the run landing in the first 15 minutes of the hour),
+    so it never fully stops and late-night remote work is still picked up. Empty GDC_HOURS = always."""
+    now = now or datetime.now()
+    if _in_window(now.hour):
+        return True
+    return now.minute < 15  # roughly one run per hour off-hours (the launcher runs every 15 min)
 
 
 class ReadOnlyGDC:
@@ -367,7 +374,7 @@ def collect_all(screens=None, password=None, light=True):
     """Read every configured screen. Never raises. Returns {collected_at, screens:[...]}.
     Outside GDC_HOURS it reads nothing (not even a login) and returns a skipped marker."""
     if not should_run():
-        return {"collected_at": _now_iso(), "skipped": "outside active hours (%s)" % GDC_HOURS, "screens": []}
+        return {"collected_at": _now_iso(), "skipped": "off-hours throttle (window %s, polls ~hourly outside it)" % GDC_HOURS, "screens": []}
     screens = screens_from_config() if screens is None else screens
     out = [collect_one(s, password, light) for s in screens]
     return {"collected_at": _now_iso(), "light": bool(light), "screens": out}

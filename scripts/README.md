@@ -83,7 +83,7 @@ Settings (in the same `.env`):
 - `GDC_PASSWORD=`         the User-level password (same on both screens)
 - `GDC_LEVEL=User`        login level, leave as User (the lowest)
 - `GDC_TIMEOUT=2`         seconds per request, no retries
-- `GDC_HOURS=`            `` = any time. `14-23` = only read 2pm to 11pm local, so it is quiet when dark
+- `GDC_HOURS=`            `` = full cadence any time. `14-23` = full cadence 2pm to 11pm local, and about once an hour outside it (never fully off, so late-night remote work is still picked up)
 - `GDC_INSECURE=0`        only set 1 if a screen ever serves https with a self-signed cert
 - `GDC_LOG_LINES=40`      how many of the latest playback-log lines to keep
 

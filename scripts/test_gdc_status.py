@@ -164,26 +164,38 @@ class TestLightSet(unittest.TestCase):
 class TestHoursGuard(unittest.TestCase):
     from datetime import datetime as _dt
 
+    def tearDown(self):
+        gdc_status.GDC_HOURS = ""
+
     def test_empty_means_always(self):
         gdc_status.GDC_HOURS = ""
-        self.assertTrue(gdc_status.should_run())
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 3, 30)))  # even 3:30am
 
-    def test_inside_window(self):
+    def test_inside_window_every_run(self):
         gdc_status.GDC_HOURS = "14-23"
-        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 15, 0)))
-        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 3, 0)))
-        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 23, 0)))  # end is exclusive
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 15, 7)))
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 15, 52)))  # any minute, full cadence
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 22, 30)))  # 22 is inside the window (end 23 exclusive)
+
+    def test_offhours_throttled_not_stopped(self):
+        gdc_status.GDC_HOURS = "14-23"
+        # off-hours: the run near the top of the hour still fires (about once an hour)
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 3, 0)))
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 3, 14)))
+        # the other off-hours runs are skipped
+        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 3, 15)))
+        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 3, 45)))
 
     def test_window_wrapping_midnight(self):
         gdc_status.GDC_HOURS = "22-2"
-        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 23, 0)))
-        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 1, 0)))
-        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 12, 0)))
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 23, 40)))  # inside, full cadence
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 1, 40)))   # inside (wrapped)
+        self.assertFalse(gdc_status.should_run(self._dt(2026, 12, 28, 12, 30)))  # outside, throttled
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 12, 5)))    # outside, hourly poll
 
     def test_garbage_window_is_ignored(self):
         gdc_status.GDC_HOURS = "banana"
-        self.assertTrue(gdc_status.should_run())
-        gdc_status.GDC_HOURS = ""
+        self.assertTrue(gdc_status.should_run(self._dt(2026, 12, 28, 3, 30)))
 
     def test_collect_all_skips_outside_hours(self):
         orig = gdc_status.should_run
