@@ -1,0 +1,62 @@
+{
+  "/login/CheckLogin": {
+    "IP": "10.0.0.143",
+    "isCurrentSession": true,
+    "multi_user_enabled": true,
+    "username": "User",
+    "logged_users_info": {"Info": [{"Username": "User", "UserIP": "10.0.0.143"}], "LimitReached": false}
+  },
+  "/SMS/os/get_info": {
+    "ErrorMessage": "",
+    "Info": {
+      "CinecacheCapacityGB": "2000", "CinecacheInstalled": true, "FWVersion": "7.0",
+      "IMBHardwareRevision": "R8", "IMBType": "G2C", "OSVersion": "OS-SR1Q-1.0.0",
+      "SMSVersion": "17.30-build39", "ScreenNo": "1", "Serial": "B15262", "SysModel": "SR-1000"
+    }
+  },
+  "/SMS/playback/get_status": {
+    "AbsFramePos": 33857, "CPLIndex": 7, "CPLUUID": "b3a542af-1382-460c-847e-2cf47b4e810d",
+    "ErrorMessage": "", "FramePos": 33857, "SMConnected": true,
+    "SPLUUID": "277b4095-95bb-471f-9adb-11c347aac21a", "State": "PLAYING", "SubState": "NOT_SEEKING"
+  },
+  "/SMS/playback/get_current_show": {
+    "ErrorMessage": "", "Show": {"SPLName": "SVW52 Doomsday", "SPLUUID": "277b4095-95bb-471f-9adb-11c347aac21a"}
+  },
+  "/SMS/playback/get_log": {
+    "ErrorMessage": "",
+    "Log": "[15:20:39] Clip started [Black MOS 1min]\n[15:20:39] Automation label triggered :  [Show Start - Scope]\n[15:21:40] Preparing to play...\n[15:21:40] Clip started [Fb-SV early-PG13 20261228]\n[15:35:46] Clip started [KO60-FLT12-GEN_ADV_S_EN-XX_US_51_2K_KO_20261118_CC_IOP_OV]\n[15:35:46] Automation label triggered :  [Coke]\n[15:39:31] Clip started [DeSimone_PreShow_2024_scope_dcp]\n[15:39:31] Automation label triggered :  [Feature]\n[15:40:12] Clip started [AvengersDooms_FTR-2D_S_EN-EN-CCAP_US-13_51-HI-VI_4K_MRV_20261129_PXL_SMPTE_OV]\n"
+  },
+  "/SMS/schedule/enable": {"Enable": true, "ErrorMessage": ""},
+  "/SMS/schedule/list_all": {
+    "ErrorMessage": "",
+    "ScheduleList": [
+      {"ContentVersionID": "c49c392c", "SPLUUID": "", "ScheduleDuration": 11421, "ScheduleUUID": "c4cfbd1b", "StartTime": "2026-12-28T15:20:00"},
+      {"ContentVersionID": "7309f2b1", "SPLUUID": "", "ScheduleDuration": 8070, "ScheduleUUID": "184a619e", "StartTime": "2026-12-28T18:20:00"}
+    ]
+  },
+  "/SMS/SPL/list_all": {
+    "ErrorMessage": "",
+    "SPLList": [
+      {"ContentVersionID": "c0f91d0d", "SPLName": "SVW52 Doomsday", "SPLUUID": "277b4095-95bb-471f-9adb-11c347aac21a", "isCopyable": true, "isDeletable": false, "isEditable": false},
+      {"ContentVersionID": "91d51084", "SPLName": "PARTY Doomsday", "SPLUUID": "66a0b1c0", "isCopyable": true, "isDeletable": true, "isEditable": true}
+    ]
+  },
+  "/SMS/Alert/list_all": {"AlertList": [], "ErrorMessage": ""},
+  "/status/get_periodic_status_info": {
+    "ErrorMessage": "",
+    "Result": {
+      "BattStatus1": "Normal", "BattStatus2": "Normal", "BattVoltage1": "3.648", "BattVoltage2": "3.658",
+      "CPUTemp": "36.697", "ContentManagerConnected": true, "FPGATemp": "37.871", "IngestStatus": "Idle",
+      "PlaybackStatus": "PLAYING", "SMConnected": true, "SMSConnected": "CONNECTED", "ServerUpTime": 411180,
+      "SystemStatus": "OK", "SystemTime": "2026-12-28T16:02:56", "VerifyStatus": "Idle"
+    }
+  },
+  "/status/get_connection_status_info": {
+    "ErrorMessage": "",
+    "Result": {"ContentManagerConnected": true, "SMSConnected": "CONNECTED", "SystemStatus": "OK"}
+  },
+  "/status/get_storage_info": {
+    "ErrorMessage": "",
+    "Result": {"RAIDList": [], "RaidStatus": "Unknown", "TotalBytes": 1999860924416, "TotalDisk": -1, "TotalSlot": -1, "UsedBytes": 803329277952}
+  }
+}

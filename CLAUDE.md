@@ -137,7 +137,7 @@ The compose file, `.env.example`, and README have the setup steps. History lives
 
 ## Projectors and the delivery server
 
-- Nothing in this repo logs into or drives the GDC web UI. GDC has an API for third-party TMS, but its docs are not public and Liam does not want to ask for them. If real API access ever shows up, start read-only.
+- `scripts/gdc_status.py` reads the GDC SR-1000 web interface READ-ONLY. GDC's third-party TMS API docs are not public, so this uses the web UI's own JSON endpoints (they need a login, there is no anonymous read). It logs in as the lowest level (User), reads a fixed allowlist of status pages (now-playing, playback log, schedule, health, alerts), and logs straight back out, so no session lingers. It NEVER plays, stops, edits, schedules, ingests, deletes, or changes a setting. The only writes it ever makes are the login (POST /login/Login) and the logout (PUT /login/Logout). The allowlist is in the file and the tests assert no control path can slip onto it. It is OFF until `GDC_ENABLE` is set on the PC, and it talks to the servers by local IP (never the Pangolin hostname). This is the sanctioned "start read-only" step. Anything that writes to the servers (creating playlists, downloading keys) is NOT built and would be a separate, carefully reviewed change.
 - NEVER connect to the QNAP (the Deluxe delivery server), not from the script, the server or the page. The ingest list comes from emails and the projector scan.
 - `gdcFilter()` in `app.js` is a bookmarklet Liam clicks on the GDC page. It may only hide things on his screen. It must never click, load or send anything.
 
