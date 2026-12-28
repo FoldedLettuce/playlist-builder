@@ -153,26 +153,48 @@
   let waiting = null // { mark, plan, names } new data that would change these playlists
   let pulling = false
   let dragging = null
+  let loading = false
+  let loadFailed = false
+  let misses = 0 // tries in a row without an answer
+  let appSeen = '' // the version of the site this page came with
+  let day = '' // the day this page was last built for
+  let touched = 0
+  for (const type of ['pointerdown', 'keydown', 'input', 'wheel']) document.addEventListener(type, () => (touched = Date.now()), { capture: true, passive: true })
+  const idle = (sec) => Date.now() - touched > sec * 1000
+  // A dropdown keeps the focus after you picked something, and the note and calculator boxes are already remembered,
+  // so those only count while somebody is really at it. Any other half typed box would be lost, so it always counts.
   const typing = () => {
     const at = document.activeElement
-    return !!dragging || (at && at.tagName === 'SELECT') || [...document.querySelectorAll('#app input:not([type=checkbox]), #app textarea')].some((x) => x.value !== x.defaultValue)
+    if (dragging || (at && at.tagName === 'SELECT' && !idle(45))) return true
+    return [...document.querySelectorAll('#app input:not([type=checkbox]), #app textarea')].some((x) => x.value !== x.defaultValue && !((x.id === 'noteBox' || x.dataset.calc) && idle(45)))
   }
-  const showStatus = () => (document.getElementById('dataStatus').innerHTML = `${meta.source === 'sample' ? 'Sample data. ' : ''}${sheetAge()}`)
+  const showStatus = () => {
+    if (meta) document.getElementById('dataStatus').innerHTML = misses > 2 ? '<span class="text-warning">Not updating, can\'t reach the server. Reload the page if this stays.</span>' : `${meta.source === 'sample' ? 'Sample data. ' : ''}${sheetAge()}`
+  }
   const contentOf = (plan) =>
     new Map(plan.playlists.concat(plan.parties).map((pl) => [pl.name, [pl.items.map((i) => `${i.cpl}:${i.runtime}:${i.cues.map((c) => c.label + c.at)}`), plan.schedule.filter((e) => e.pl === pl).map((e) => `${e.screen} ${e.startDate} ${e.endDate} ${e.startClock}`)].join('|')]))
   async function pull() {
-    if (pulling || !ctx || !lastPlan || document.hidden || typing()) return
+    if (pulling || loading || document.hidden || typing()) return
     pulling = true
     try {
+      if (!ctx || !lastPlan || loadFailed) return void (await load(false))
       const get = async (url) => {
         const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' })
         if (!r.ok) throw new Error('HTTP ' + r.status)
         return r.json()
       }
       const now = await get('data/now')
+      misses = 0
       meta.scriptSeen = now.scriptSeen
       showStatus()
       const clean = () => draftRev !== null && JSON.stringify(state) === draftSent && !sending
+      // The site itself was updated. Only when nobody is using this page and there is nothing on it to lose.
+      if (now.app && now.app !== appSeen && idle(60) && !typing() && !noteText && (draftRev === null || clean())) return void location.reload()
+      if (ADMIN_PAGES[route().page] && adminState === 'in') PBAdmin.refresh()
+      if (draftRev === null && meta.canSave) {
+        await loadDraft() // the server did not answer when the page opened
+        if (draftRev !== null) render()
+      }
       if (now.rev !== draftRev && clean()) {
         const d = await getDraft()
         if (clean() && !typing()) {
@@ -180,6 +202,14 @@
           render()
         }
       }
+      // a new day: other shows on Tonight, and maybe the next week on Plan
+      if (day !== todayISO() && idle(300) && !typing()) {
+        day = todayISO()
+        await loadRecent()
+        rollWeek()
+        applyDefaultSlots()
+        render()
+      } else if (route().page === 'tonight') paint() // what is playing right now
       const known = waiting || seen
       if (!known || (now.mark === known.mark && now.plan === known.plan)) return
       const [rows, late] = await Promise.all([get('data/rows'), get('data/recent?today=' + todayISO())])
@@ -205,6 +235,8 @@
       render()
     } catch (e) {
       // no answer, the next try is in a minute
+      misses++
+      showStatus()
     } finally {
       pulling = false
     }
@@ -284,6 +316,7 @@
   async function load(force) {
     const btn = document.getElementById('refreshBtn')
     btn.disabled = true
+    loading = true
     try {
       const r = await fetch('data/rows' + (force ? '?refresh=1' : ''), { credentials: 'same-origin' })
       if (!r.ok) throw new Error('HTTP ' + r.status)
@@ -292,6 +325,10 @@
       await loadRecent()
       if (draftRev === null) await loadDraft()
       loadError = ''
+      loadFailed = false
+      misses = 0
+      if (!appSeen) appSeen = meta.app || ''
+      day = todayISO()
       seen = { mark: meta.mark, plan: meta.plan }
       waiting = null
       showStatus()
@@ -303,9 +340,11 @@
       })
       render()
     } catch (e) {
-      loadError = `Could not load the playlist data (${e.message}). Press Refresh. If it keeps happening, check that the app is running on vm1.`
+      loadError = `Could not load the playlist data (${e.message}). It tries again every minute. If it keeps happening, check that the app is running on vm1.`
+      loadFailed = true
       paint()
     } finally {
+      loading = false
       btn.disabled = false
     }
   }
@@ -1521,7 +1560,7 @@
     lastJson = ''
     render()
   })
-  document.getElementById('refreshBtn').addEventListener('click', () => load(true))
+  document.getElementById('refreshBtn').addEventListener('click', () => load(true).then(() => PBAdmin.refresh()))
 
   // Type only the digits: 23139 turns into 2:31:39 along the way. A 0 first means the hour has two digits, like GDC shows it (02:31:39).
   function autoColons(el, deleting) {
