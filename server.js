@@ -213,12 +213,20 @@ async function getRows(force) {
   return cache.payload
 }
 
+// changes with every update of the site, so an open page knows it is old and loads itself again
+const APP_VERSION = (() => {
+  const h = crypto.createHash('sha256')
+  const dir = path.join(__dirname, 'public')
+  for (const f of fs.readdirSync(dir).sort()) h.update(f).update(fs.readFileSync(path.join(dir, f)))
+  return h.digest('hex').slice(0, 12)
+})()
 // small enough to ask every minute, the page only loads the rest when mark or plan is different
 const whatIsNew = () => ({
   mark: getSetting('script_mark') || '',
   plan: (db.prepare('SELECT MAX(id) AS id FROM plans').get() || {}).id || 0,
   rev: (db.prepare('SELECT rev FROM draft WHERE id = 1').get() || {}).rev || 0,
   scriptSeen: getSetting('script_seen'),
+  app: APP_VERSION,
 })
 app.get('/data/now', (req, res) => {
   res.set('Cache-Control', 'no-store')

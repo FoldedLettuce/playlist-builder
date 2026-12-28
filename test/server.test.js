@@ -288,7 +288,9 @@ test('the script checking in is remembered, and out of date playlists are listed
     await wait(3615)
     assert.equal((await (await fetch(B + '/data/rows')).json()).scriptSeen, null)
     const now = async () => (await fetch(B + '/data/now')).json()
-    assert.deepEqual(await now(), { mark: '', plan: 0, rev: 0, scriptSeen: null })
+    const { app, ...rest } = await now()
+    assert.match(app, /^[0-9a-f]{12}$/) // the version of the site, an open page loads itself again when it changes
+    assert.deepEqual(rest, { mark: '', plan: 0, rev: 0, scriptSeen: null })
     const p = makePayload()
     p.plan.playlists[0].items.find((i) => i.kind === 'trailer').cpl = 'Gone_TLR-1'
     await post(B + '/data/plans', p)

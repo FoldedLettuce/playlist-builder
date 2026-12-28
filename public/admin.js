@@ -71,6 +71,34 @@ window.PBAdmin = (function () {
     }
   }
 
+  // Called every minute by app.js and by the Refresh button. Only draws again when something is different, and what was open stays open.
+  let shown = '' // the data on the page now
+  const same = (d, quiet) => {
+    const s = JSON.stringify(d)
+    if (quiet && s === shown) return true
+    shown = s
+    return false
+  }
+  self.refresh = async () => {
+    const mine = page
+    if (!view || !view.isConnected) return
+    const open = [...view.querySelectorAll('details')].map((x) => x.open)
+    try {
+      if (mine.startsWith('trailers/')) await trailers(true)
+      else if (mine.startsWith('pc/')) await pc(true)
+      else if (mine === 'history/') {
+        const d = await api('plans')
+        const box = document.getElementById('flt')
+        if (page !== mine || !box || document.activeElement === box || JSON.stringify(d) === JSON.stringify(plans)) return
+        plans = d
+        list(box.value)
+      }
+      if (page === mine) view.querySelectorAll('details').forEach((x, i) => open[i] && (x.open = true))
+    } catch (e) {
+      // the next try is in a minute
+    }
+  }
+
   function list(filter) {
     const f = (filter || '').toLowerCase()
     const rows = plans
@@ -145,9 +173,9 @@ window.PBAdmin = (function () {
   /* ------------------------------------------------------------ trailers */
   // The lists come from the script's last upload. The rules are edited here and the script picks them up on its next run.
   const ACTIONS = { MAP: 'Use this TMDB ID or date', IGNORE: 'Never download it', ALLOW: 'Download it anyway', KEEP: 'Never delete it' }
-  async function trailers() {
+  async function trailers(quiet) {
     const d = await api('trailers')
-    if (!page.startsWith('trailers')) return
+    if (!page.startsWith('trailers') || same(d, quiet)) return
     const table = (name, extra) => {
       const t = d.tabs[name]
       if (!t || !t.rows.length) return '<div class="soft sm py-2">Nothing here.</div>'
@@ -191,9 +219,9 @@ window.PBAdmin = (function () {
   }
 
   /* ---------------------------------------------------------- theatre PC */
-  async function pc() {
+  async function pc(quiet) {
     const [d, pair] = await Promise.all([api('trailers'), api('pairing')])
-    if (!page.startsWith('pc')) return
+    if (!page.startsWith('pc') || same([d, pair], quiet)) return
     const when = (t) => esc(new Date(t).toLocaleString())
     const way = pair.way
     const wayHtml = !way ? '' : `<div>${way.via === 'token' ? '<span class="text-success">&#10003;</span> Connected with the shared token from the .env files. ' : ''}<span class="sm soft">Last came in through <span class="mono">${esc(way.path)}</span>, ${when(way.at)}.${way.path === '/api/in-use' ? ' That is the old address, so the <span class="mono">/api/*</span> proxy rule is not working yet.' : ''}</span></div>`
