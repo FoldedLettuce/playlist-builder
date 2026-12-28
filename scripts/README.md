@@ -62,3 +62,31 @@ Things you type on the Printout under the EXCLUDE line:
 
 Alerts land in the main Discord channel under "Playlist Data tab". Rows the script cannot date or time safely are left out of the tab until the alert is fixed.
 - Version check: the first run after the launcher swaps in a new script posts `Script updated: now running version abc12345 (was ...)` to the Discord log channel (the version is the first 8 characters of the file's sha256).
+
+## GDC status reader (read-only, optional, off by default)
+
+`gdc_status.py` logs in to each SR-1000 web interface, reads a short fixed list of status
+pages, and logs straight back out. It NEVER plays, stops, edits, schedules, ingests, deletes,
+or changes any setting. The only writes it makes are the login and the logout. Reads are limited
+to an allowlist in the file, so it cannot call a control endpoint even by mistake.
+
+It is off until you set the switch. By hand, to see what it would collect (posts nothing):
+
+    python gdc_status.py --dry            # lean every-run set
+    python gdc_status.py --dry --full     # every page
+    python gdc_status.py --dry --screen 1 # one screen
+
+Settings (in the same `.env`):
+- `GDC_ENABLE=1`           master switch, off unless this is set
+- `GDC1_URL=http://10.0.0.187`   Cinema 1 base URL (its local IP, http, no trailing slash)
+- `GDC2_URL=http://10.0.0.188`   Cinema 2 base URL
+- `GDC_PASSWORD=`         the User-level password (same on both screens)
+- `GDC_LEVEL=User`        login level, leave as User (the lowest)
+- `GDC_TIMEOUT=2`         seconds per request, no retries
+- `GDC_HOURS=`            `` = any time. `14-23` = only read 2pm to 11pm local, so it is quiet when dark
+- `GDC_INSECURE=0`        only set 1 if a screen ever serves https with a self-signed cert
+- `GDC_LOG_LINES=40`      how many of the latest playback-log lines to keep
+
+Login shows briefly in the server's Currently Active Users while it reads, then the logout
+clears it at once. Multi-user mode is on, so it never kicks a person out of the booth. It never
+touches the QNAP.
